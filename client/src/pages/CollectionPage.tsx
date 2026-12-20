@@ -23,7 +23,6 @@ import MediaDetailModal from '../components/MediaDetailModal';
 import MovieDetailModal from '../components/MovieDetailModal';
 import MediaEditModal from '../components/MediaEditModal';
 import MediaForm from '../components/MediaForm';
-import BarcodeScanModal from '../components/BarcodeScanModal';
 import CollectionStatistics from '../components/CollectionStatistics';
 import FormatBadgeToggle from '../components/FormatBadgeToggle';
 import CollectionShowcaseModal from '../components/CollectionShowcaseModal';
@@ -115,7 +114,6 @@ const CollectionPage: React.FC = () => {
   // Admin edit state
   const [showEditForm, setShowEditForm] = useState(false);
   const [editingItem, setEditingItem] = useState<PhysicalItem | null>(null);
-  const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   
   // Statistics state
   const [statistics, setStatistics] = useState<Stats | null>(null);
@@ -206,6 +204,7 @@ const CollectionPage: React.FC = () => {
     params.editions,
     params.versions,
     params.series,
+    params.ratings,
     params.director,
     params.actor,
     params.type,
@@ -242,6 +241,7 @@ const CollectionPage: React.FC = () => {
           editions: params.editions.length > 0 ? params.editions : undefined,
           versions: params.versions.length > 0 ? params.versions : undefined,
           series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
           director: params.director || undefined,
           actor: params.actor || undefined,
           media_type: params.type !== 'all' ? params.type : undefined,
@@ -270,7 +270,8 @@ const CollectionPage: React.FC = () => {
     return () => {
       abortController.abort();
     };
-  }, [params.formats, params.genres, params.decades, params.editions, params.versions, params.series, params.director, params.actor, params.type, params.q, effectiveArchived, isInitialized]);
+  }, [params.formats, params.genres, params.decades, params.editions, params.versions, params.series,
+    params.ratings, params.director, params.actor, params.type, params.q, effectiveArchived, isInitialized]);
 
   const loadInitialData = async () => {
     const requestId = ++itemsRequestIdRef.current;
@@ -288,6 +289,7 @@ const CollectionPage: React.FC = () => {
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
         series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
         actor: params.actor || undefined,
         media_type: params.type !== 'all' ? params.type : undefined,
@@ -341,6 +343,7 @@ const CollectionPage: React.FC = () => {
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
         series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
         actor: params.actor || undefined,
         media_type: params.type !== 'all' ? params.type : undefined,
@@ -395,6 +398,7 @@ const CollectionPage: React.FC = () => {
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
         series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
         actor: params.actor || undefined,
         media_type: params.type !== 'all' ? params.type : undefined,
@@ -430,6 +434,7 @@ const CollectionPage: React.FC = () => {
     params.editions,
     params.versions,
     params.series,
+    params.ratings,
     params.director,
     params.actor,
     params.type,
@@ -457,6 +462,7 @@ const CollectionPage: React.FC = () => {
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
         series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
         actor: params.actor || undefined,
         media_type: params.type !== 'all' ? params.type : undefined,
@@ -488,6 +494,7 @@ const CollectionPage: React.FC = () => {
     params.editions,
     params.versions,
     params.series,
+    params.ratings,
     params.director,
     params.actor,
     params.type,
@@ -530,6 +537,7 @@ const CollectionPage: React.FC = () => {
           editions: params.editions.length > 0 ? params.editions : undefined,
           versions: params.versions.length > 0 ? params.versions : undefined,
           series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
           director: params.director || undefined,
           actor: params.actor || undefined,
           media_type: params.type !== 'all' ? params.type : undefined,
@@ -554,6 +562,7 @@ const CollectionPage: React.FC = () => {
     params.editions,
     params.versions,
     params.series,
+    params.ratings,
     params.director,
     params.actor,
     params.type,
@@ -587,6 +596,7 @@ const CollectionPage: React.FC = () => {
           editions: params.editions.length > 0 ? params.editions : undefined,
           versions: params.versions.length > 0 ? params.versions : undefined,
           series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
           director: params.director || undefined,
           actor: params.actor || undefined,
           media_type: params.type !== 'all' ? params.type : undefined,
@@ -611,6 +621,7 @@ const CollectionPage: React.FC = () => {
     params.editions,
     params.versions,
     params.series,
+    params.ratings,
     params.director,
     params.actor,
     params.type,
@@ -638,6 +649,7 @@ const CollectionPage: React.FC = () => {
   const availableEditions = React.useMemo(() => facets?.editions ?? [], [facets]);
   const availableVersions = React.useMemo(() => facets?.versions ?? [], [facets]);
   const availableSeries = React.useMemo(() => facets?.series ?? [], [facets]);
+  const availableRatings = React.useMemo(() => facets?.ratings ?? [], [facets]);
 
 
   const handleAddItem = () => {
@@ -706,6 +718,7 @@ const CollectionPage: React.FC = () => {
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
         series: params.series.length > 0 ? params.series : undefined,
+        ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
         actor: params.actor || undefined,
         media_type: params.type !== 'all' ? params.type : undefined,
@@ -833,6 +846,7 @@ const CollectionPage: React.FC = () => {
     params.editions.length > 0 ||
     params.versions.length > 0 ||
     params.series.length > 0 ||
+    params.ratings.length > 0 ||
     Boolean(params.director) ||
     Boolean(params.actor) ||
     params.type !== 'all' ||
@@ -916,6 +930,7 @@ const CollectionPage: React.FC = () => {
         availableEditions={availableEditions}
         availableVersions={availableVersions}
         availableSeries={availableSeries}
+        availableRatings={availableRatings}
         resultCount={params.view === 'movies' ? moviesTotalCount : totalCount}
         isLoading={params.view === 'movies' ? moviesIsLoading : isLoading}
         showArchivedFilter={canEdit && (params.view === 'grid' || params.view === 'movies')}
@@ -1017,52 +1032,27 @@ const CollectionPage: React.FC = () => {
             <span>Showcase</span>
           </button>
           {canEdit && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowBarcodeScanner(true)}
-                aria-label="Scan barcodes"
-                title="Scan barcodes from photos, camera, or USB scanner"
-                className="inline-flex h-10 items-center gap-1.5 rounded-[--radius-control] border border-subtle bg-surface-raised px-3 py-1.5 text-sm font-medium text-content shadow-sm transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            <button
+              type="button"
+              onClick={handleAddItem}
+              className="hidden sm:inline-flex h-10 items-center gap-1.5 rounded-[--radius-control] bg-primary-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm transition-colors duration-200 hover:bg-primary-700 active:bg-primary-800 dark:ring-1 dark:ring-inset dark:ring-primary-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            >
+              <svg
+                className="h-4 w-4 shrink-0"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
               >
-                <svg
-                  className="h-4 w-4 shrink-0 text-content-muted"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M3 5v14M7 5v14M11 5v14M15 5v14M17 5v14M21 5v14"
-                  />
-                </svg>
-                <span>Scan</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAddItem}
-                className="hidden sm:inline-flex h-10 items-center gap-1.5 rounded-[--radius-control] bg-primary-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm transition-colors duration-200 hover:bg-primary-700 active:bg-primary-800 dark:ring-1 dark:ring-inset dark:ring-primary-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-              >
-                <svg
-                  className="h-4 w-4 shrink-0"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2.2}
-                    d="M12 5v14m-7-7h14"
-                  />
-                </svg>
-                <span>Add item</span>
-              </button>
-            </>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2.2}
+                  d="M12 5v14m-7-7h14"
+                />
+              </svg>
+              <span>Add item</span>
+            </button>
           )}
         </div>
       </header>
@@ -1378,18 +1368,14 @@ const CollectionPage: React.FC = () => {
               setEditingItem(null);
             }}
             onSuccess={handleEditSuccess}
-            editItem={editingItem}
-            onDelete={handleDeleteItem}
-          />
-          <BarcodeScanModal
-            isOpen={showBarcodeScanner}
-            onClose={() => setShowBarcodeScanner(false)}
-            onSuccess={() => {
+            onBatchSuccess={() => {
               resetFacetsCache();
               reloadActiveView();
               refreshStatistics();
               setShelfRefreshKey((k) => k + 1);
             }}
+            editItem={editingItem}
+            onDelete={handleDeleteItem}
           />
           <MediaEditModal
             media={editingMovie}

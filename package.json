@@ -1,6 +1,6 @@
 {
   "name": "cinefile",
-  "version": "2.1.0-rc.2",
+  "version": "2.1.0-rc.3",
   "description": "A self-hosted web application for cataloging and displaying physical video media collections",
   "main": "electron/dist/main.js",
   "scripts": {
@@ -9,6 +9,9 @@
     "client:dev": "cd client && npm run dev",
     "build": "cd client && npm run build",
     "build:all": "cd client && npm run build && cd ../server && npm run build && cd .. && npx tsc -p electron/tsconfig.json",
+    "test": "npm run test:client && npm run test:server",
+    "test:client": "npm --prefix client test",
+    "test:server": "npm --prefix server test",
     "desktop:rebuild": "npx electron-rebuild -f -w better-sqlite3 -m server",
     "desktop:start": "npm run build:all && npm run desktop:rebuild && npx electron .",
     "desktop:pack": "npm run build:all && npm run desktop:rebuild && npx electron-builder --dir",

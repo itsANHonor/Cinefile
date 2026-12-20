@@ -23,6 +23,7 @@ import mcpRoutes from './routes/mcp.routes';
 import letterboxdRoutes from './routes/letterboxd.routes';
 import barcodeRoutes from './routes/barcode.routes';
 import { letterboxdService } from './services/letterboxd.service';
+import { startSpineColorBackfill } from './services/spine-color-backfill.service';
 
 if (!isDesktopMode() && !process.env.SESSION_SECRET?.trim()) {
   console.error('FATAL: SESSION_SECRET must be set (signs admin JWTs). See server/env.example.');
@@ -138,6 +139,7 @@ export interface StartServerOptions {
 export async function startFullServer(options: StartServerOptions = {}): Promise<http.Server> {
   await setupDatabase();
   letterboxdService.initializeScheduler({ isDesktop: isDesktopMode() });
+  startSpineColorBackfill();
 
   const port = options.port !== undefined ? options.port : DEFAULT_PORT;
   const host = options.host;

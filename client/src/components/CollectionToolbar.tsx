@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CollectionParams, CollectionViewMode } from '../hooks/useCollectionParams';
 import { SortField } from '../types';
 import FilterPanel, { countActiveFilters } from './FilterPanel';
+import { formatStarString } from './LetterboxdBadge';
 import { Chip } from './ui/Chip';
 import { SEGMENTED_TRACK_CLASSES, segmentedItemClasses } from './ui/SegmentedControl';
 
@@ -16,6 +17,7 @@ export interface CollectionToolbarProps {
   availableEditions?: Array<{ tag: string; count?: number }>;
   availableVersions?: Array<{ tag: string; count?: number }>;
   availableSeries?: Array<{ id: number; name: string; count?: number }>;
+  availableRatings?: Array<{ rating: number; count?: number }>;
   resultCount?: number;
   isLoading?: boolean;
   showArchivedFilter?: boolean;
@@ -51,6 +53,7 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
   availableEditions = [],
   availableVersions = [],
   availableSeries = [],
+  availableRatings = [],
   resultCount,
   isLoading,
   showArchivedFilter = false,
@@ -62,6 +65,7 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
   const selectedEditions = params.editions ?? [];
   const selectedVersions = params.versions ?? [];
   const selectedSeries = params.series ?? [];
+  const selectedRatings = params.ratings ?? [];
 
   const activeFilterCount = countActiveFilters({
     format: params.formats,
@@ -72,6 +76,7 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
     selectedSeries,
     director: params.director,
     actor: params.actor,
+    selectedRatings,
     mediaType: params.type,
     archived: showArchivedFilter && params.archived,
   });
@@ -346,6 +351,17 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
               }
             />
           ))}
+          {selectedRatings.map((ratingValue) => (
+            <Chip
+              key={`rating-${ratingValue}`}
+              label={`Rating: ${formatStarString(ratingValue)}`}
+              onRemove={() =>
+                setParams({
+                  ratings: selectedRatings.filter((r) => r !== ratingValue),
+                })
+              }
+            />
+          ))}
           <button
             type="button"
             onClick={clearAll}
@@ -365,11 +381,13 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
         selectedEditions={selectedEditions}
         selectedVersions={selectedVersions}
         selectedSeries={selectedSeries}
+        selectedRatings={selectedRatings}
         availableGenres={availableGenres}
         availableDecades={availableDecades}
         availableEditions={availableEditions}
         availableVersions={availableVersions}
         availableSeries={availableSeries}
+        availableRatings={availableRatings}
         mediaType={params.type}
         archived={showArchivedFilter ? params.archived : false}
         showArchivedFilter={showArchivedFilter}
@@ -382,6 +400,7 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
         onEditionsChange={(editions) => setParams({ editions })}
         onVersionsChange={(versions) => setParams({ versions })}
         onSeriesChange={(series) => setParams({ series })}
+        onRatingsChange={(ratings) => setParams({ ratings })}
         onMediaTypeChange={(type) => setParams({ type })}
         onArchivedChange={(archived) => setParams({ archived })}
         onClearFilters={clearAll}

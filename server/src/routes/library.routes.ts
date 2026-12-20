@@ -70,7 +70,9 @@ async function getFullLibrary() {
           'physical_items.custom_images as physical_item_custom_images',
           'physical_items.physical_format as physical_item_physical_format',
           'physical_items.spine_color as physical_item_spine_color',
-          'physical_items.spine_color_accent as physical_item_spine_color_accent'
+          'physical_items.spine_color_accent as physical_item_spine_color_accent',
+          'physical_items.case_color as physical_item_case_color',
+          'physical_items.spine_display as physical_item_spine_display'
         )
         .orderBy('shelf_placements.position', 'asc')
     : [];
@@ -125,6 +127,8 @@ async function getFullLibrary() {
         cover_art_url: coverMap.get(p.physical_item_id) || null,
         spine_color: p.physical_item_spine_color || null,
         spine_color_accent: p.physical_item_spine_color_accent || null,
+        case_color: p.physical_item_case_color || null,
+        spine_display: p.physical_item_spine_display || null,
       },
     });
   });
@@ -663,6 +667,7 @@ router.get('/unassigned', authMiddleware, async (req: Request, res: Response) =>
       cover_art_url: coverMap.get(item.id) || null,
       spine_color: item.spine_color || null,
       spine_color_accent: item.spine_color_accent || null,
+      custom_images: parseCustomImagesFromRow(item.custom_images, item.custom_image_url),
     }));
 
     res.json(result);

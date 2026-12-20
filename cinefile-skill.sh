@@ -8,6 +8,30 @@ set -e  # Exit on any error
 echo "🎬 Cinefile Development Workflow Started"
 echo "======================================"
 
+run_quiet() {
+    local description="$1"
+    shift
+    local log_file status
+    log_file=$(mktemp "/tmp/cinefile-verify.XXXXXX.log")
+
+    set +e
+    "$@" >"$log_file" 2>&1
+    status=$?
+    set -e
+
+    if [ "$status" -eq 0 ]; then
+        rm -f "$log_file"
+        return 0
+    fi
+
+    echo "❌ $description failed (exit $status)"
+    echo "   Full log: $log_file"
+    echo "--- Last 120 log lines ---"
+    tail -n 120 "$log_file" || true
+    echo "--- End log tail ---"
+    exit "$status"
+}
+
 # Function to check if Docker is running
 check_docker() {
     if ! docker info > /dev/null 2>&1; then
@@ -34,7 +58,7 @@ verify_electron() {
 
     # 2. Compile client, server, and electron TypeScript targets
     if [ -d "node_modules" ] && [ -d "client/node_modules" ] && [ -d "server/node_modules" ]; then
-        npm run build:all
+        run_quiet "Electron, client, and server builds" npm run build:all
         echo "✅ Electron, client, and server builds succeeded"
     else
         echo "⚠️  Local node_modules missing; skipping host npm run build:all"
@@ -52,14 +76,14 @@ stop_container() {
 # Function to rebuild the Docker image
 rebuild_image() {
     echo "🔨 Rebuilding Docker image..."
-    docker compose build --no-cache
+    run_quiet "Docker image rebuild" docker compose build --no-cache
     echo "✅ Docker image rebuilt"
 }
 
 # Function to start the container
 start_container() {
     echo "🚀 Starting container..."
-    docker compose up -d
+    run_quiet "Docker container startup" docker compose up -d
     echo "✅ Container started"
 }
 
@@ -78,7 +102,8 @@ wait_for_health() {
     done
     
     echo "❌ Container failed to become healthy"
-    docker compose logs cinefile
+    echo "--- Last 120 container log lines ---"
+    docker compose logs --tail=120 cinefile
     exit 1
 }
 

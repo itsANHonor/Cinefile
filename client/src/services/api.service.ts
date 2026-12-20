@@ -151,6 +151,9 @@ class ApiService {
       if (filterOptions.series && filterOptions.series.length > 0) {
         params.series = filterOptions.series.join(',');
       }
+      if (filterOptions.ratings && filterOptions.ratings.length > 0) {
+        params.rating = filterOptions.ratings.join(',');
+      }
       if (filterOptions.director) params.director = filterOptions.director;
       if (filterOptions.actor) params.actor = filterOptions.actor;
       if (filterOptions.media_type && filterOptions.media_type !== 'all') {
@@ -330,6 +333,9 @@ class ApiService {
       }
       if (filterOptions.series && filterOptions.series.length > 0) {
         params.series = filterOptions.series.join(',');
+      }
+      if (filterOptions.ratings && filterOptions.ratings.length > 0) {
+        params.rating = filterOptions.ratings.join(',');
       }
       if (filterOptions.director) params.director = filterOptions.director;
       if (filterOptions.actor) params.actor = filterOptions.actor;
@@ -511,6 +517,7 @@ class ApiService {
     series?: number[];
     director?: string;
     actor?: string;
+    ratings?: number[];
     search?: string;
     media_type?: 'all' | 'movie' | 'tv_season';
     archived?: boolean;
@@ -539,6 +546,9 @@ class ApiService {
       }
       if (filters.series && filters.series.length > 0) {
         params.series = filters.series.join(',');
+      }
+      if (filters.ratings && filters.ratings.length > 0) {
+        params.rating = filters.ratings.join(',');
       }
       if (filters.director) {
         params.director = filters.director;
@@ -801,9 +811,11 @@ class ApiService {
   async updateSpineColors(physicalItemId: number, data: {
     spine_color?: string | null;
     spine_color_accent?: string | null;
+    case_color?: string | null;
+    spine_display?: 'color' | 'photo' | null;
     auto_detect?: boolean;
-  }): Promise<{ spine_color: string; spine_color_accent: string }> {
-    const response = await this.api.patch<{ spine_color: string; spine_color_accent: string }>(
+  }): Promise<{ spine_color: string; spine_color_accent: string; case_color: string | null; spine_display: 'color' | 'photo' | null }> {
+    const response = await this.api.patch<{ spine_color: string; spine_color_accent: string; case_color: string | null; spine_display: 'color' | 'photo' | null }>(
       `/physical-items/${physicalItemId}/spine-colors`,
       data
     );

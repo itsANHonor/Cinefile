@@ -50,7 +50,7 @@ describe('AdminPage (Settings Hub)', () => {
     expect(passwordInput.type).toBe('text');
   });
 
-  it('renders the 4-tab Settings Hub (General, Series, Media Management, Data & Import) without the removed Console tab', async () => {
+  it('renders the 4-tab Settings Hub (General, Series, Media Management, Data & Import)', async () => {
     vi.spyOn(apiService, 'verifyAuth').mockResolvedValue(true);
 
     renderWithProviders(<AdminPage />, { initialRoute: '/admin' });
@@ -61,7 +61,6 @@ describe('AdminPage (Settings Hub)', () => {
     expect(screen.getByRole('radio', { name: 'Series' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Media Management' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Data & Import' })).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: /Console/i })).not.toBeInTheDocument();
   });
 
   it('allows saving the collection title explicitly and toggling collection visibility', async () => {

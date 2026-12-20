@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../database';
 import { applyEditionTagFilter, applyVersionTagFilter } from '../utils/edition-tags.util';
 import { applyItemActorFilter, applyItemDirectorFilter } from '../utils/person-filter.util';
+import { applyItemRatingFilter } from '../utils/rating-filter.util';
 import { parseCustomImagesFromRow } from '../utils/custom-images.util';
 import { normalizeCost } from '../utils/identifiers.util';
 
@@ -43,7 +44,7 @@ interface PhysicalItemWithMedia {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { format, genres, decades, editions, edition, versions, version, series, director, actor, sort_by = 'created_at', sort_order = 'desc', search, media_type, page = '1', limit = '24' } = req.query;
+    const { format, genres, decades, editions, edition, versions, version, series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc', search, media_type, page = '1', limit = '24' } = req.query;
 
     // Start with base query - fetch physical items WITHOUT joins first
     // This ensures all items are returned, then we'll filter and attach media separately
@@ -172,6 +173,10 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (actor) {
       query = applyItemActorFilter(query, actor);
+    }
+
+    if (rating) {
+      query = applyItemRatingFilter(query, rating);
     }
 
     // Filter by series if specified (multi-select: comma-separated series IDs)
@@ -390,6 +395,10 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (actor) {
       countQuery = applyItemActorFilter(countQuery, actor);
+    }
+
+    if (rating) {
+      countQuery = applyItemRatingFilter(countQuery, rating);
     }
 
     // Filter by series in count query

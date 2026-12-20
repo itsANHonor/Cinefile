@@ -15,6 +15,7 @@ const defaultParams: CollectionParams = {
   series: [],
   director: '',
   actor: '',
+  ratings: [],
   type: 'all',
   archived: false,
   sortBy: 'title',
@@ -93,21 +94,27 @@ describe('FilterPanel', () => {
         selectedSeries: [5],
         director: 'Lars von Trier',
         actor: 'Kirsten Dunst',
+        selectedRatings: [4.5, 5],
         mediaType: 'movie',
         archived: true,
       })
-    ).toBe(10);
+    ).toBe(12);
   });
 });
 
 describe('CollectionToolbar', () => {
-  it('renders removable Director and Cast filter chips when active', async () => {
+  it('renders removable Director, Cast, and Rating filter chips when active', async () => {
     const user = userEvent.setup();
     const setParams = vi.fn();
 
     render(
       <CollectionToolbar
-        params={{ ...defaultParams, director: 'Lars von Trier', actor: 'Kirsten Dunst' }}
+        params={{
+          ...defaultParams,
+          director: 'Lars von Trier',
+          actor: 'Kirsten Dunst',
+          ratings: [4.5],
+        }}
         setParams={setParams}
         clearAll={vi.fn()}
         searchInput=""
@@ -120,9 +127,13 @@ describe('CollectionToolbar', () => {
 
     expect(screen.getByText('Director: Lars von Trier')).toBeInTheDocument();
     expect(screen.getByText('Cast: Kirsten Dunst')).toBeInTheDocument();
+    expect(screen.getByText('Rating: ★★★★½')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Remove Director: Lars von Trier/i }));
     expect(setParams).toHaveBeenCalledWith({ director: '' });
+
+    await user.click(screen.getByRole('button', { name: /Remove Rating: ★★★★½/i }));
+    expect(setParams).toHaveBeenCalledWith({ ratings: [] });
   });
   it('renders a direct media type filter control and updates type when clicked', async () => {
     const user = userEvent.setup();

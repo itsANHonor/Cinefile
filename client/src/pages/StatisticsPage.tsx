@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CollectionDashboardStatistics, PersonStatItem, PhysicalFormat } from '../types';
+import { CollectionDashboardStatistics, LetterboxdRatingBucket, PersonStatItem, PhysicalFormat } from '../types';
 import { apiService } from '../services/api.service';
 import { formatBadgeClasses, formatLabels, isPhysicalFormat } from '../lib/formats';
+import { formatStarString } from '../components/LetterboxdBadge';
 import { useAuth } from '../context/AuthContext';
 import { useServerMode } from '../context/ServerModeContext';
 import { Button } from '../components/ui/Button';
@@ -68,6 +69,15 @@ function getRankBadgeClass(rank: number): string {
   }
   return 'bg-surface-raised/90 text-content-muted border border-subtle';
 }
+
+const STAR_PATH =
+  'M12 2.25l2.92 5.91 6.53.95-4.73 4.61 1.12 6.51L12 17.15l-5.84 3.08 1.12-6.51-4.73-4.61 6.53-.95L12 2.25z';
+
+const formatRatingAxisLabel = (rating: number): string => {
+  if (rating === 0.5) return '½';
+  const whole = Math.floor(rating);
+  return rating % 1 !== 0 ? `${whole}½` : String(whole);
+};
 
 interface TalentSpotlightCardProps {
   person: PersonStatItem;
@@ -195,13 +205,16 @@ const StatisticsPage: React.FC = () => {
 
   const [formatBasis, setFormatBasis] = useState<'titles' | 'items'>('titles');
   const [timelineBasis, setTimelineBasis] = useState<'added' | 'purchased'>('added');
+  const [hoveredRating, setHoveredRating] = useState<LetterboxdRatingBucket | null>(null);
 
   useEffect(() => {
     const currentParam = searchParams.get('tab') as StatisticsTab | null;
-    if (currentParam && VALID_TABS.includes(currentParam) && currentParam !== activeTab) {
+    if (currentParam && VALID_TABS.includes(currentParam)) {
       setActiveTab(currentParam);
+    } else if (!currentParam) {
+      setActiveTab('collection');
     }
-  }, [searchParams, activeTab]);
+  }, [searchParams]);
 
   const handleTabChange = (nextTab: StatisticsTab) => {
     setActiveTab(nextTab);
@@ -360,6 +373,11 @@ const StatisticsPage: React.FC = () => {
   const maxDirectorCount = Math.max(1, ...content.topDirectors.map((d) => d.count));
   const maxCastCount = Math.max(1, ...content.topCast.map((c) => c.count));
   const maxSeriesCount = Math.max(1, ...content.topSeries.map((s) => s.ownedCount));
+  const letterboxdRatings = content.letterboxdRatings;
+  const maxRatingCount = Math.max(
+    1,
+    ...(letterboxdRatings?.buckets.map((b) => b.count) ?? [])
+  );
 
   const timelinePoints = acquisitions.byYear;
   const maxTimelineVal = Math.max(
@@ -917,6 +935,157 @@ const StatisticsPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Letterboxd Ratings Distribution (Letterboxd-style vertical histogram) */}
+          {letterboxdRatings && letterboxdRatings.totalRated > 0 && (
+            <section
+              className="card space-y-5"
+              aria-labelledby="letterboxd-ratings-heading"
+              data-testid="letterboxd-ratings-section"
+            >
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 id="letterboxd-ratings-heading" className="text-base font-semibold text-content">
+                    Letterboxd Ratings
+                  </h2>
+                  <p className="text-xs text-content-muted">
+                    {formatCount(letterboxdRatings.totalRated)}{' '}
+                    {letterboxdRatings.totalRated === 1 ? 'rated title' : 'rated titles'} — select a bar to filter the collection
+                  </p>
+                </div>
+
+                <div
+                  className="inline-flex min-h-[1.75rem] items-center gap-2 self-start rounded-full border border-subtle bg-surface-sunken px-3 py-1 text-xs font-semibold text-content sm:self-auto tabular-nums"
+                  aria-live="polite"
+                >
+                  {hoveredRating ? (
+                    <>
+                      <span className="tracking-tight text-[#00c030] dark:text-[#00e054]">
+                        {formatStarString(hoveredRating.rating)}
+                      </span>
+                      <span>
+                        {formatCount(hoveredRating.count)}{' '}
+                        {hoveredRating.count === 1 ? 'title' : 'titles'}
+                        <span className="ml-1 font-normal text-content-muted">
+                          ({hoveredRating.percentage}%)
+                        </span>
+                      </span>
+                    </>
+                  ) : letterboxdRatings.averageRating != null ? (
+                    <>
+                      <svg
+                        className="h-3.5 w-3.5 shrink-0 text-[#00c030] dark:text-[#00e054]"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path d={STAR_PATH} />
+                      </svg>
+                      <span>Avg {letterboxdRatings.averageRating.toFixed(2)}</span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex items-end gap-2.5 sm:gap-3">
+                {/* Left anchor: single green star (matches Letterboxd histogram) */}
+                <div className="pb-6 shrink-0" aria-hidden="true">
+                  <svg
+                    className="h-3.5 w-3.5 text-[#00c030] dark:text-[#00e054]"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                  >
+                    <path d={STAR_PATH} />
+                  </svg>
+                </div>
+
+                {/* 10 vertical bars: 0.5 -> 5.0 */}
+                <div className="flex-1 min-w-0">
+                  <div className="grid grid-cols-10 items-end gap-1 sm:gap-1.5 h-28 sm:h-32 border-b border-subtle pb-0.5">
+                    {[...letterboxdRatings.buckets]
+                      .sort((a, b) => a.rating - b.rating)
+                      .map((bucket) => {
+                        const heightPct =
+                          bucket.count > 0
+                            ? Math.max(Math.round((bucket.count / maxRatingCount) * 100), 6)
+                            : 0;
+                        const label = `${bucket.rating} ${bucket.rating === 1 ? 'star' : 'stars'} — ${formatCount(bucket.count)} ${bucket.count === 1 ? 'title' : 'titles'} (${bucket.percentage}%)`;
+                        const titleText = `${formatStarString(bucket.rating)} (${bucket.rating}) — ${formatCount(bucket.count)} ${bucket.count === 1 ? 'title' : 'titles'} (${bucket.percentage}%)`;
+
+                        if (bucket.count === 0) {
+                          return (
+                            <div
+                              key={bucket.rating}
+                              className="flex h-full items-end"
+                              title={titleText}
+                              aria-label={label}
+                              onMouseEnter={() => setHoveredRating(bucket)}
+                              onMouseLeave={() => setHoveredRating(null)}
+                            >
+                              <div className="h-[3px] w-full rounded-t-[2px] bg-slate-200 dark:bg-slate-700/70" />
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <Link
+                            key={bucket.rating}
+                            to={`/?rating=${bucket.rating}`}
+                            title={titleText}
+                            aria-label={label}
+                            onMouseEnter={() => setHoveredRating(bucket)}
+                            onMouseLeave={() => setHoveredRating(null)}
+                            onFocus={() => setHoveredRating(bucket)}
+                            onBlur={() => setHoveredRating(null)}
+                            className="group flex h-full items-end rounded-t-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                          >
+                            <div
+                              style={{ height: `${heightPct}%` }}
+                              className="w-full rounded-t-[3px] bg-slate-300 dark:bg-slate-600 transition-colors duration-150 group-hover:bg-[#00c030] dark:group-hover:bg-[#00e054] group-focus-visible:bg-[#00c030] dark:group-focus-visible:bg-[#00e054]"
+                            />
+                          </Link>
+                        );
+                      })}
+                  </div>
+
+                  {/* Subtle axis labels aligned under bars */}
+                  <div className="mt-1.5 grid grid-cols-10 gap-1 sm:gap-1.5 text-center" aria-hidden="true">
+                    {[...letterboxdRatings.buckets]
+                      .sort((a, b) => a.rating - b.rating)
+                      .map((bucket) => {
+                        const isHovered = hoveredRating?.rating === bucket.rating;
+                        return (
+                          <span
+                            key={`axis-${bucket.rating}`}
+                            className={`text-[10px] sm:text-[11px] tabular-nums transition-colors ${
+                              isHovered
+                                ? 'font-semibold text-content'
+                                : 'text-content-muted'
+                            }`}
+                          >
+                            {formatRatingAxisLabel(bucket.rating)}
+                          </span>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {/* Right anchor: five green stars (matches Letterboxd histogram) */}
+                <div className="hidden sm:flex items-center gap-0.5 pb-6 shrink-0" aria-hidden="true">
+                  {Array.from({ length: 5 }).map((_, idx) => (
+                    <svg
+                      key={idx}
+                      className="h-3 w-3 text-[#00c030] dark:text-[#00e054]"
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                    >
+                      <path d={STAR_PATH} />
+                    </svg>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Decades & Genres */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

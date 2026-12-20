@@ -27,6 +27,7 @@ export interface CollectionParams {
   series: number[];
   director: string;
   actor: string;
+  ratings: number[];
   type: 'all' | 'movie' | 'tv_season';
   archived: boolean;
   sortBy: SortField;
@@ -61,6 +62,16 @@ function parseGenres(raw: string | null): number[] {
 
 function parseDecades(raw: string | null): string[] {
   return parseCommaList(raw).filter((part) => /^\d{4}$/.test(part));
+}
+
+function parseRatings(raw: string | null): number[] {
+  const seen = new Set<number>();
+  for (const part of parseCommaList(raw)) {
+    const num = Number(part);
+    if (!Number.isFinite(num) || num < 0.5 || num > 5) continue;
+    seen.add(Math.min(5, Math.max(0.5, Math.round(num * 2) / 2)));
+  }
+  return Array.from(seen).sort((a, b) => b - a);
 }
 
 function parseType(raw: string | null): 'all' | 'movie' | 'tv_season' {
@@ -101,6 +112,7 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
   const rawSeries = searchParams.get('series');
   const rawDirector = (searchParams.get('director') ?? '').trim();
   const rawActor = (searchParams.get('actor') ?? '').trim();
+  const rawRating = searchParams.get('rating');
   const rawType = searchParams.get('type');
   const rawArchived = searchParams.get('archived');
   const rawSort = searchParams.get('sort');
@@ -112,6 +124,7 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
   const editions = useMemo(() => parseCommaList(rawEdition), [rawEdition]);
   const versions = useMemo(() => parseCommaList(rawVersion), [rawVersion]);
   const series = useMemo(() => parseGenres(rawSeries), [rawSeries]);
+  const ratings = useMemo(() => parseRatings(rawRating), [rawRating]);
 
   const params = useMemo<CollectionParams>(() => {
     const view: CollectionViewMode =
@@ -126,6 +139,7 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
       series,
       director: rawDirector,
       actor: rawActor,
+      ratings,
       type: parseType(rawType),
       archived: rawArchived === 'true',
       ...parseSort(rawSort, defaultSortBy, defaultSortOrder),
@@ -141,6 +155,7 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
     series,
     rawDirector,
     rawActor,
+    ratings,
     rawType,
     rawArchived,
     rawSort,
@@ -205,6 +220,12 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
         const actor = (updates.actor ?? '').trim();
         if (actor) next.set('actor', actor);
         else next.delete('actor');
+      }
+
+      if ('ratings' in updates) {
+        const ratings = updates.ratings ?? [];
+        if (ratings.length) next.set('rating', ratings.join(','));
+        else next.delete('rating');
       }
 
       if ('type' in updates) {

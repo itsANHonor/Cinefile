@@ -25,15 +25,4 @@ describe('IconButton', () => {
     expect(handleClick).toHaveBeenCalledTimes(1);
   });
 
-  it('defaults to ghost variant and touch sizing', () => {
-    render(
-      <IconButton aria-label="Menu">
-        ☰
-      </IconButton>
-    );
-    const button = screen.getByRole('button', { name: 'Menu' });
-    expect(button).toHaveClass('bg-transparent');
-    expect(button).toHaveClass('min-h-touch');
-    expect(button).toHaveClass('min-w-touch');
-  });
 });

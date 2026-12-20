@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { VisuallyHidden } from './VisuallyHidden';
+import { useModalBehavior } from './useModalBehavior';
+import { lockBodyScroll } from './scrollLock';
 
 export interface SheetProps {
   isOpen: boolean;
@@ -17,37 +19,7 @@ export interface SheetProps {
   bodyClassName?: string;
 }
 
-const focusableSelector = [
-  'button:not([disabled])',
-  '[href]',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-export function lockBodyScroll(lock: boolean) {
-  const previousOverflow = document.body.style.overflow;
-  const previousPaddingRight = document.body.style.paddingRight;
-  if (lock) {
-    const beforeWidth = document.documentElement.clientWidth;
-    document.body.style.overflow = 'hidden';
-    const afterWidth = document.documentElement.clientWidth;
-    const scrollbarDelta = afterWidth - beforeWidth;
-    if (scrollbarDelta > 0) {
-      const computedPaddingRight =
-        parseFloat(window.getComputedStyle(document.body).paddingRight) || 0;
-      document.body.style.paddingRight = `${computedPaddingRight + scrollbarDelta}px`;
-    }
-  } else {
-    document.body.style.overflow = previousOverflow || '';
-    document.body.style.paddingRight = previousPaddingRight || '';
-  }
-  return () => {
-    document.body.style.overflow = previousOverflow;
-    document.body.style.paddingRight = previousPaddingRight;
-  };
-}
+export { lockBodyScroll };
 
 const positionClasses: Record<Exclude<SheetProps['position'], undefined>, string> = {
   bottom:
@@ -79,53 +51,7 @@ export const Sheet: React.FC<SheetProps> = ({
   className = '',
   bodyClassName = '',
 }) => {
-  const panelRef = useRef<HTMLDivElement>(null);
-  const previouslyFocused = useRef<Element | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    previouslyFocused.current = document.activeElement;
-    const timer = requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      const focusable = panel.querySelectorAll<HTMLElement>(focusableSelector);
-      const first = focusable[0];
-      (first as HTMLElement | undefined)?.focus();
-    });
-    const restore = lockBodyScroll(true);
-    return () => {
-      cancelAnimationFrame(timer);
-      restore();
-      if (previouslyFocused.current instanceof HTMLElement) {
-        previouslyFocused.current.focus();
-      }
-    };
-  }, [isOpen]);
-
-  const handleKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector));
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    },
-    [onClose]
-  );
+  const { panelRef, handleKeyDown } = useModalBehavior({ isOpen, onClose });
 
   const handleBackdropClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {

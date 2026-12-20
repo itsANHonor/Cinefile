@@ -1,16 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { renderWithProviders } from './utils';
-import CollectionPage from '../pages/CollectionPage';
+import { renderWithProviders } from '../test/utils';
+import CollectionPage from './CollectionPage';
 import { apiService } from '../services/api.service';
-
-describe('test harness', () => {
-  it('renders a simple component through all providers', async () => {
-    renderWithProviders(<div data-testid="smoke">ok</div>);
-    expect(await screen.findByTestId('smoke')).toHaveTextContent('ok');
-  });
-});
 
 describe('CollectionPage floating Add item button', () => {
   const mockCollectionApis = () => {
@@ -63,6 +56,23 @@ describe('CollectionPage floating Add item button', () => {
     await user.click(headerAddBtn!);
 
     expect(await screen.findByRole('heading', { name: 'Add New Media' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Search' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Scan barcodes' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.queryByRole('button', { name: 'Scan barcodes' })).not.toBeInTheDocument();
+
+    vi.spyOn(apiService, 'getBarcodeQuota').mockResolvedValue({
+      provider: 'upcitemdb',
+      tier: 'free',
+      batchSize: 2,
+      limit: 100,
+      remaining: 95,
+      resetAt: null,
+      rateLimitedUntil: null,
+    });
+    await user.click(screen.getByRole('tab', { name: 'Scan barcodes' }));
+    expect(await screen.findByRole('radio', { name: 'Photos (1 or Many)' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Live Camera' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Manual / USB Scanner' })).toBeInTheDocument();
   });
 
   it('hides the floating Add item button when not authenticated', async () => {
@@ -73,6 +83,7 @@ describe('CollectionPage floating Add item button', () => {
 
     await screen.findByRole('heading', { name: 'Media Collection' });
     expect(screen.queryByRole('button', { name: 'Add item' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Scan barcodes' })).not.toBeInTheDocument();
   });
 
   it('hides the floating Add item button in read-only mode even if token verifies', async () => {
@@ -90,6 +101,7 @@ describe('CollectionPage floating Add item button', () => {
 
     await screen.findByRole('heading', { name: 'Media Collection' });
     expect(screen.queryByRole('button', { name: 'Add item' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Scan barcodes' })).not.toBeInTheDocument();
   });
 
   it('toggles between Items, Titles, and Shelf views and swaps toolbar sort controls for shelf actions', async () => {

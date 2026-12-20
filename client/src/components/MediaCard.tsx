@@ -1,4 +1,4 @@
-import React, { useState, useRef, useLayoutEffect, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
 import { PhysicalItem } from '../types';
 import { useDisplayPreferences } from '../context/DisplayPreferencesContext';
 import { useConfirm } from '../context/ConfirmContext';
@@ -10,6 +10,8 @@ import { getItemSeriesList } from '../lib/series';
 import { parseEditionTags } from '../lib/editionTags';
 import { getCoverFrame } from '../lib/imageFrame';
 import FramedImage from './FramedImage';
+import { useCardImage } from './useCardImage';
+import { useExpandingCardInfo } from './useExpandingCardInfo';
 
 interface MediaCardProps {
   physicalItem: PhysicalItem;
@@ -30,106 +32,25 @@ const MediaCard: React.FC<MediaCardProps> = ({
 }) => {
   const { showFormatBadges } = useDisplayPreferences();
   const confirm = useConfirm();
-  const [imageFailed, setImageFailed] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageRetryCount, setImageRetryCount] = useState(0);
-  const [isCardVisible, setIsCardVisible] = useState(
-    () => typeof IntersectionObserver === 'undefined'
-  );
   const [showArchiveModal, setShowArchiveModal] = useState(false);
   const [archiveReason, setArchiveReason] = useState('');
   const [isArchiving, setIsArchiving] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [isUnclamped, setIsUnclamped] = useState(false);
 
-  const cardRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const slotRef = useRef<HTMLDivElement>(null);
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const seriesRowRef = useRef<HTMLParagraphElement>(null);
-  const seriesSpanRef = useRef<HTMLSpanElement>(null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
-  const metaRef = useRef<HTMLParagraphElement>(null);
-  const lastMeasuredHeightsRef = useRef<{
-    drawer: number;
-    series: number;
-    title: number;
-    meta: number;
-  } | null>(null);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    };
-  }, []);
 
   const primaryMedia = physicalItem.media[0];
   const imageUrl = physicalItem.custom_image_url || primaryMedia?.cover_art_url;
   const coverFrame = physicalItem.custom_image_url ? getCoverFrame(physicalItem) : undefined;
 
-  const setImgRef = useCallback((node: HTMLImageElement | null) => {
-    imgRef.current = node;
-    if (node && node.complete && node.naturalWidth > 0) {
-      setImageLoaded(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    setImageFailed(false);
-    setImageRetryCount(0);
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
-      setImageLoaded(true);
-    } else {
-      setImageLoaded(false);
-    }
-  }, [imageUrl]);
-
-  useEffect(() => {
-    if (isCardVisible || typeof IntersectionObserver === 'undefined') return;
-    const el = cardRef.current;
-    if (!el) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setIsCardVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '400px 0px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [isCardVisible]);
-
-  // Safety check: once the card is visible, verify whether the image finished loading in cache
-  useEffect(() => {
-    if (!isCardVisible || imageLoaded || imageFailed || !imageUrl) return;
-    const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) {
-      setImageLoaded(true);
-    }
-  }, [isCardVisible, imageLoaded, imageFailed, imageUrl, imageRetryCount]);
-
-  const handleImageError = useCallback(() => {
-    if (imageRetryCount < 1) {
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = setTimeout(() => {
-        setImageRetryCount((prev) => prev + 1);
-      }, 600);
-      return;
-    }
-    setImageFailed(true);
-  }, [imageRetryCount]);
+  const {
+    cardRef,
+    setImgRef,
+    imageFailed,
+    imageLoaded,
+    setImageLoaded,
+    imageRetryCount,
+    isCardVisible,
+    handleImageError,
+  } = useCardImage(imageUrl);
 
   const getFormatColor = (format: string) =>
     formatBadgeClasses[format] || 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
@@ -148,13 +69,16 @@ const MediaCard: React.FC<MediaCardProps> = ({
   const versionTags = Array.from(
     new Set(physicalItem.media.flatMap((m) => parseEditionTags(m.version_notes)))
   );
-  if (versionTags.length > 0) {
-    metadataParts.push(versionTags.join(', '));
-  }
   if (physicalItem.archived && physicalItem.archive_reason) {
     metadataParts.push(`Archived: ${physicalItem.archive_reason}`);
   }
   const metadataText = metadataParts.join(' · ');
+  const metadataTitle = [
+    metadataText,
+    versionTags.length > 0 ? `Cut / Version: ${versionTags.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const handleEditClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -200,170 +124,22 @@ const MediaCard: React.FC<MediaCardProps> = ({
     }
   };
 
-  const hasTextOverflow = useCallback(() => {
-    const checkEl = (el: HTMLElement | null) =>
-      Boolean(el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1));
+  const {
+    isExpanded,
+    isUnclamped,
+    slotRef,
+    drawerRef,
+    seriesRowRef,
+    seriesSpanRef,
+    titleRef,
+    metaRef,
+    handleMouseEnter,
+    handleMouseLeave,
+    handleFocus,
+    handleBlur,
+    handleDrawerTransitionEnd,
+  } = useExpandingCardInfo(seriesText);
 
-    return checkEl(seriesSpanRef.current) || checkEl(titleRef.current) || checkEl(metaRef.current);
-  }, []);
-
-  const clearInlineHeights = useCallback(() => {
-    if (drawerRef.current) drawerRef.current.style.height = '';
-    if (seriesRowRef.current) seriesRowRef.current.style.height = '';
-    if (titleRef.current) titleRef.current.style.height = '';
-    if (metaRef.current) metaRef.current.style.height = '';
-    lastMeasuredHeightsRef.current = null;
-  }, []);
-
-  const expandCardInfo = useCallback(() => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (!isUnclamped && !hasTextOverflow()) {
-      return;
-    }
-    const drawer = drawerRef.current;
-    const slot = slotRef.current;
-    if (drawer && slot) {
-      lastMeasuredHeightsRef.current = {
-        drawer: drawer.offsetHeight || slot.clientHeight,
-        series: seriesRowRef.current?.offsetHeight || 16,
-        title: titleRef.current?.offsetHeight || (seriesText ? 20 : 40),
-        meta: metaRef.current?.offsetHeight || 16,
-      };
-    }
-    setIsUnclamped(true);
-    setIsExpanded(true);
-  }, [hasTextOverflow, isUnclamped, seriesText]);
-
-  const collapseCardInfo = useCallback(() => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    if (!isExpanded && !isUnclamped) return;
-    setIsExpanded(false);
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      clearInlineHeights();
-      setIsUnclamped(false);
-    }, 240);
-  }, [clearInlineHeights, isExpanded, isUnclamped]);
-
-  const handleMouseEnter = useCallback(() => {
-    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    hoverTimerRef.current = setTimeout(() => {
-      expandCardInfo();
-    }, 70);
-  }, [expandCardInfo]);
-
-  const handleMouseLeave = useCallback(() => {
-    collapseCardInfo();
-  }, [collapseCardInfo]);
-
-  const handleFocus = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
-      if (e.target !== e.currentTarget) return;
-      expandCardInfo();
-    },
-    [expandCardInfo]
-  );
-
-  const handleBlur = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
-      if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-      collapseCardInfo();
-    },
-    [collapseCardInfo]
-  );
-
-  useLayoutEffect(() => {
-    const drawer = drawerRef.current;
-    const slot = slotRef.current;
-    if (!drawer || !slot) return;
-
-    const baseHeight = slot.clientHeight;
-    if (baseHeight === 0) return;
-
-    const seriesEl = seriesRowRef.current;
-    const titleEl = titleRef.current;
-    const metaEl = metaRef.current;
-    const restSeriesH = 16;
-    const restTitleH = seriesText ? 20 : 40;
-    const restMetaH = 16;
-
-    if (isExpanded && isUnclamped) {
-      const starts = lastMeasuredHeightsRef.current ?? {
-        drawer: baseHeight,
-        series: restSeriesH,
-        title: restTitleH,
-        meta: restMetaH,
-      };
-
-      if (seriesEl) seriesEl.style.height = 'auto';
-      if (titleEl) titleEl.style.height = 'auto';
-      if (metaEl) metaEl.style.height = 'auto';
-      drawer.style.height = 'auto';
-
-      const targetSeriesH = seriesEl ? Math.max(restSeriesH, seriesEl.scrollHeight) : restSeriesH;
-      const targetTitleH = titleEl ? Math.max(restTitleH, titleEl.scrollHeight) : restTitleH;
-      const targetMetaH = metaEl ? Math.max(restMetaH, metaEl.scrollHeight) : restMetaH;
-      const targetDrawerH = Math.max(
-        baseHeight,
-        drawer.scrollHeight,
-        baseHeight + (targetSeriesH - restSeriesH) + (targetTitleH - restTitleH) + (targetMetaH - restMetaH)
-      );
-
-      if (targetDrawerH <= baseHeight + 1) {
-        clearInlineHeights();
-        setIsExpanded(false);
-        setIsUnclamped(false);
-        return;
-      }
-
-      if (seriesEl) seriesEl.style.height = `${starts.series}px`;
-      if (titleEl) titleEl.style.height = `${starts.title}px`;
-      if (metaEl) metaEl.style.height = `${starts.meta}px`;
-      drawer.style.height = `${starts.drawer}px`;
-
-      void drawer.offsetHeight;
-
-      if (seriesEl) seriesEl.style.height = `${targetSeriesH}px`;
-      if (titleEl) titleEl.style.height = `${targetTitleH}px`;
-      if (metaEl) metaEl.style.height = `${targetMetaH}px`;
-      drawer.style.height = `${targetDrawerH}px`;
-    } else if (!isExpanded && isUnclamped) {
-      const curDrawerH = drawer.offsetHeight || baseHeight;
-      const curSeriesH = seriesEl ? seriesEl.offsetHeight || restSeriesH : restSeriesH;
-      const curTitleH = titleEl ? titleEl.offsetHeight || restTitleH : restTitleH;
-      const curMetaH = metaEl ? metaEl.offsetHeight || restMetaH : restMetaH;
-
-      if (seriesEl) seriesEl.style.height = `${curSeriesH}px`;
-      if (titleEl) titleEl.style.height = `${curTitleH}px`;
-      if (metaEl) metaEl.style.height = `${curMetaH}px`;
-      drawer.style.height = `${curDrawerH}px`;
-
-      void drawer.offsetHeight;
-
-      if (seriesEl) seriesEl.style.height = `${restSeriesH}px`;
-      if (titleEl) titleEl.style.height = `${restTitleH}px`;
-      if (metaEl) metaEl.style.height = `${restMetaH}px`;
-      drawer.style.height = `${baseHeight}px`;
-    }
-  }, [clearInlineHeights, isExpanded, isUnclamped, seriesText]);
-
-  const handleDrawerTransitionEnd = (e: React.TransitionEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget || e.propertyName !== 'height') return;
-    if (!isExpanded) {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      clearInlineHeights();
-      setIsUnclamped(false);
-    }
-  };
 
   return (
     <div
@@ -582,12 +358,23 @@ const MediaCard: React.FC<MediaCardProps> = ({
           </div>
           <p
             ref={metaRef}
-            title={metadataText || undefined}
+            title={metadataTitle || undefined}
             className={`mt-1 h-4 overflow-hidden break-words text-xs leading-4 text-content-muted transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isUnclamped ? 'line-clamp-none' : 'line-clamp-1'
             }`}
           >
             {metadataText}
+            {versionTags.length > 0 && (
+              <>
+                {metadataText && <span aria-hidden="true"> · </span>}
+                <span
+                  title="Cut / version"
+                  className="rounded bg-primary-100/75 px-1 py-px text-[11px] font-medium text-primary-800 dark:bg-primary-900/40 dark:text-primary-200"
+                >
+                  {versionTags.join(', ')}
+                </span>
+              </>
+            )}
           </p>
         </div>
       </div>

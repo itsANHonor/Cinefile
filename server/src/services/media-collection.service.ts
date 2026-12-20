@@ -2,6 +2,7 @@ import { db } from '../database';
 import { calculateSortName } from '../utils/sort-name.util';
 import { parseEditionTags } from '../utils/edition-tags.util';
 import { applyMediaActorFilter, applyMediaDirectorFilter } from '../utils/person-filter.util';
+import { applyMediaRatingFilter } from '../utils/rating-filter.util';
 import { parseCustomImagesFromRow } from '../utils/custom-images.util';
 import { normalizeCost } from '../utils/identifiers.util';
 
@@ -37,6 +38,41 @@ function safeParseJsonArray<T = any>(raw: unknown): T[] {
   }
 }
 
+export function getTvShowDisplayTitle(m: { tv_show_name?: string | null; title?: string | null }): string {
+  if (m.tv_show_name && typeof m.tv_show_name === 'string' && m.tv_show_name.trim()) {
+    return m.tv_show_name.trim();
+  }
+  const raw = typeof m.title === 'string' ? m.title.trim() : '';
+  return raw.replace(/\s*[-–:]\s*(?:Season\s+\d+|Specials|Series\s+\d+)\s*$/i, '').trim() || raw;
+}
+
+export function getTvShowGroupKey(m: {
+  tv_show_tmdb_id?: number | null;
+  tv_show_name?: string | null;
+  title?: string | null;
+}): string {
+  if (m.tv_show_tmdb_id) {
+    return `tv:tmdb:${m.tv_show_tmdb_id}`;
+  }
+  return `tv:name:${getTvShowDisplayTitle(m).toLowerCase()}`;
+}
+
+function compareTvSeasons(a: any, b: any): number {
+  const aNum = a.season_number;
+  const bNum = b.season_number;
+  const aRank = aNum != null && aNum > 0 ? aNum : aNum === 0 ? 10000 : 10001;
+  const bRank = bNum != null && bNum > 0 ? bNum : bNum === 0 ? 10000 : 10001;
+  if (aRank !== bRank) return aRank - bRank;
+  return (a.release_date || '').localeCompare(b.release_date || '') || Number(a.id) - Number(b.id);
+}
+
+function getDirectorLastName(director?: string | null): string {
+  if (!director || !director.trim()) return '';
+  const trimmed = director.trim();
+  const idx = trimmed.indexOf(' ');
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
+
 export interface CollectionMediaQueryParams {
   format?: unknown;
   genres?: unknown;
@@ -48,6 +84,7 @@ export interface CollectionMediaQueryParams {
   series?: unknown;
   director?: unknown;
   actor?: unknown;
+  rating?: unknown;
   sort_by?: unknown;
   sort_order?: unknown;
   search?: unknown;
@@ -77,6 +114,7 @@ export async function queryCollectionMedia({
     series,
     director,
     actor,
+    rating,
     sort_by = 'created_at',
     sort_order = 'desc',
     search,
@@ -221,6 +259,10 @@ export async function queryCollectionMedia({
       q = applyMediaActorFilter(q, actor);
     }
 
+    if (rating) {
+      q = applyMediaRatingFilter(q, rating);
+    }
+
     // Series filter (multi-select OR)
     if (series && typeof series === 'string') {
       const seriesIds = series
@@ -291,9 +333,82 @@ export async function queryCollectionMedia({
     return q;
   };
 
-  // Total count
-  const countResult = await applyFilters(db('media')).countDistinct('media.id as count').first();
-  const total = countResult ? parseInt(String(countResult.count), 10) : 0;
+  // Load matching media rows with latest linked physical item timestamp, then group TV seasons by show
+  const rawMediaRows: any[] = await applyFilters(db('media')).select(
+    'media.*',
+    db.raw(`(
+      SELECT MAX(pi.created_at)
+      FROM physical_item_media pim
+      JOIN physical_items pi ON pim.physical_item_id = pi.id
+      WHERE pim.media_id = media.id
+      AND ${archivedSql}
+    ) as latest_item_created_at`)
+  );
+
+  interface GroupedTitleEntry {
+    key: string;
+    isTVShow: boolean;
+    rows: any[];
+    rep: any;
+    displayTitle: string;
+    releaseDate: string | null;
+    latestAddedAt: string;
+  }
+
+  const entryByKey = new Map<string, GroupedTitleEntry>();
+  const groupedEntries: GroupedTitleEntry[] = [];
+
+  for (const row of rawMediaRows) {
+    if (row.media_type === 'tv_season') {
+      const key = getTvShowGroupKey(row);
+      let entry = entryByKey.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          isTVShow: true,
+          rows: [row],
+          rep: row,
+          displayTitle: getTvShowDisplayTitle(row),
+          releaseDate: row.release_date || null,
+          latestAddedAt: row.latest_item_created_at || row.created_at || '',
+        };
+        entryByKey.set(key, entry);
+        groupedEntries.push(entry);
+      } else {
+        entry.rows.push(row);
+        const rowLatest = row.latest_item_created_at || row.created_at || '';
+        if (rowLatest > entry.latestAddedAt) {
+          entry.latestAddedAt = rowLatest;
+        }
+      }
+    } else {
+      groupedEntries.push({
+        key: `movie:${row.id}`,
+        isTVShow: false,
+        rows: [row],
+        rep: row,
+        displayTitle: row.title || '',
+        releaseDate: row.release_date || null,
+        latestAddedAt: row.latest_item_created_at || row.created_at || '',
+      });
+    }
+  }
+
+  // Normalize TV show representative metadata (earliest regular season, premiere date, cover art)
+  for (const entry of groupedEntries) {
+    if (!entry.isTVShow) continue;
+    entry.rows.sort(compareTvSeasons);
+    const primary = entry.rows[0];
+    entry.rep = primary;
+    entry.displayTitle = getTvShowDisplayTitle(primary);
+    const releaseDates = entry.rows
+      .map((r) => r.release_date)
+      .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+      .sort();
+    entry.releaseDate = releaseDates[0] || null;
+  }
+
+  const total = groupedEntries.length;
 
   // Pagination
   const pageNum = Math.max(parseInt(String(page), 10) || 1, 1);
@@ -302,71 +417,20 @@ export async function queryCollectionMedia({
   const totalPages = Math.ceil(total / limitNum);
 
   const sortDirection = sort_order === 'asc' ? 'asc' : 'desc';
-  const dirSql = sortDirection.toUpperCase();
   const isSeriesSort = sort_by === 'series_sort';
 
-  let mainQuery = applyFilters(db('media')).select('media.*');
-
-  if (sort_by === 'title') {
-    mainQuery = mainQuery.orderByRaw(`
-      CASE
-        WHEN LOWER(TRIM(media.title)) LIKE 'the %' THEN SUBSTR(TRIM(media.title), 5)
-        WHEN LOWER(TRIM(media.title)) LIKE 'a %' THEN SUBSTR(TRIM(media.title), 3)
-        WHEN LOWER(TRIM(media.title)) LIKE 'an %' THEN SUBSTR(TRIM(media.title), 4)
-        ELSE TRIM(media.title)
-      END COLLATE NOCASE ${dirSql},
-      media.id ASC
-    `);
-  } else if (isSeriesSort) {
-    // Handled in JS after fetching series associations so series internal_sort_method is respected
-  } else if (sort_by === 'director_last_name') {
-    mainQuery = mainQuery.orderByRaw(`
-      CASE
-        WHEN media.director IS NOT NULL AND TRIM(media.director) != ''
-        THEN SUBSTR(TRIM(media.director), INSTR(TRIM(media.director) || ' ', ' ') + 1)
-        ELSE NULL
-      END COLLATE NOCASE ${dirSql} NULLS LAST,
-      media.release_date ASC NULLS LAST,
-      media.title COLLATE NOCASE ASC
-    `);
-  } else if (sort_by === 'release_date') {
-    mainQuery = mainQuery.orderByRaw(`
-      media.release_date ${dirSql} NULLS LAST,
-      media.title COLLATE NOCASE ASC
-    `);
-  } else {
-    // Default: created_at (most recently added physical copy in the collection)
-    mainQuery = mainQuery.orderByRaw(`
-      (
-        SELECT MAX(pi.created_at)
-        FROM physical_item_media pim
-        JOIN physical_items pi ON pim.physical_item_id = pi.id
-        WHERE pim.media_id = media.id
-        AND ${archivedSql}
-      ) ${dirSql} NULLS LAST,
-      media.created_at ${dirSql},
-      media.id DESC
-    `);
-  }
-
-  if (!isSeriesSort) {
-    mainQuery = mainQuery.limit(limitNum).offset(offset);
-  }
-
-  let mediaRows: any[] = await mainQuery;
-
-  // If series_sort, load series data for all matching rows, sort, and slice page BEFORE loading heavy physical_item details
+  // Preload series associations when sorting by series
   const preloadedSeriesIds = new Set<number>();
   let allMovieSeriesAssocs: any[] = [];
   const seriesById = new Map<number, any>();
 
-  if (isSeriesSort && mediaRows.length > 0) {
-    const allIds = mediaRows.map((m) => m.id);
+  if (isSeriesSort && rawMediaRows.length > 0) {
+    const allIds = rawMediaRows.map((m) => m.id);
     allMovieSeriesAssocs = await db('movie_series')
       .whereIn('media_id', allIds)
       .select('media_id', 'series_id', 'sort_order');
 
-    mediaRows.forEach((m) => {
+    rawMediaRows.forEach((m) => {
       if (m.primary_series_id) preloadedSeriesIds.add(m.primary_series_id);
     });
     allMovieSeriesAssocs.forEach((a) => preloadedSeriesIds.add(a.series_id));
@@ -384,23 +448,27 @@ export async function queryCollectionMedia({
       assocByMediaId.get(a.media_id)!.push({ series_id: a.series_id, sort_order: a.sort_order });
     });
 
-    const getPrimarySeries = (m: any) => {
-      if (m.primary_series_id && seriesById.has(m.primary_series_id)) {
-        return seriesById.get(m.primary_series_id);
+    const getPrimarySeries = (entry: GroupedTitleEntry) => {
+      for (const m of entry.rows) {
+        if (m.primary_series_id && seriesById.has(m.primary_series_id)) {
+          return seriesById.get(m.primary_series_id);
+        }
       }
-      const assocs = assocByMediaId.get(m.id);
-      if (assocs && assocs.length > 0) {
-        return seriesById.get(assocs[0].series_id) ?? null;
+      for (const m of entry.rows) {
+        const assocs = assocByMediaId.get(m.id);
+        if (assocs && assocs.length > 0) {
+          return seriesById.get(assocs[0].series_id) ?? null;
+        }
       }
       return null;
     };
 
-    mediaRows.sort((a, b) => {
+    groupedEntries.sort((a, b) => {
       const seriesA = getPrimarySeries(a);
       const seriesB = getPrimarySeries(b);
 
-      const primaryKeyA = seriesA?.sort_name || calculateSortName(a.title || '');
-      const primaryKeyB = seriesB?.sort_name || calculateSortName(b.title || '');
+      const primaryKeyA = seriesA?.sort_name || calculateSortName(a.displayTitle);
+      const primaryKeyB = seriesB?.sort_name || calculateSortName(b.displayTitle);
 
       const primaryCompare = primaryKeyA.localeCompare(primaryKeyB, undefined, {
         sensitivity: 'base',
@@ -415,16 +483,16 @@ export async function queryCollectionMedia({
         let secondaryB: string | number | null = null;
 
         if (sortMethod === 'chronological') {
-          secondaryA = a.release_date || null;
-          secondaryB = b.release_date || null;
+          secondaryA = a.releaseDate;
+          secondaryB = b.releaseDate;
         } else if (sortMethod === 'alphabetical') {
-          secondaryA = calculateSortName(a.title || '');
-          secondaryB = calculateSortName(b.title || '');
+          secondaryA = calculateSortName(a.displayTitle);
+          secondaryB = calculateSortName(b.displayTitle);
         } else if (sortMethod === 'custom') {
-          const aAssoc = (assocByMediaId.get(a.id) || []).find(
+          const aAssoc = (assocByMediaId.get(a.rep.id) || []).find(
             (x) => x.series_id === seriesA.id && x.sort_order !== null
           );
-          const bAssoc = (assocByMediaId.get(b.id) || []).find(
+          const bAssoc = (assocByMediaId.get(b.rep.id) || []).find(
             (x) => x.series_id === seriesB.id && x.sort_order !== null
           );
           secondaryA = aAssoc ? aAssoc.sort_order : null;
@@ -448,18 +516,52 @@ export async function queryCollectionMedia({
         }
       }
 
-      const fallbackCompare = calculateSortName(a.title || '').localeCompare(
-        calculateSortName(b.title || ''),
+      const fallbackCompare = calculateSortName(a.displayTitle).localeCompare(
+        calculateSortName(b.displayTitle),
         undefined,
         { sensitivity: 'base' }
       );
       return sortDirection === 'asc' ? fallbackCompare : -fallbackCompare;
     });
-
-    mediaRows = mediaRows.slice(offset, offset + limitNum);
+  } else if (sort_by === 'title') {
+    groupedEntries.sort((a, b) => {
+      const cmp = calculateSortName(a.displayTitle).localeCompare(
+        calculateSortName(b.displayTitle),
+        undefined,
+        { sensitivity: 'base' }
+      );
+      return (sortDirection === 'asc' ? cmp : -cmp) || a.rep.id - b.rep.id;
+    });
+  } else if (sort_by === 'director_last_name') {
+    groupedEntries.sort((a, b) => {
+      const dirA = getDirectorLastName(a.rep.director);
+      const dirB = getDirectorLastName(b.rep.director);
+      if (!dirA && dirB) return 1;
+      if (dirA && !dirB) return -1;
+      const cmp = dirA.localeCompare(dirB, undefined, { sensitivity: 'base' });
+      if (cmp !== 0) return sortDirection === 'asc' ? cmp : -cmp;
+      return (a.releaseDate || '').localeCompare(b.releaseDate || '') ||
+        a.displayTitle.localeCompare(b.displayTitle, undefined, { sensitivity: 'base' });
+    });
+  } else if (sort_by === 'release_date') {
+    groupedEntries.sort((a, b) => {
+      if (!a.releaseDate && b.releaseDate) return 1;
+      if (a.releaseDate && !b.releaseDate) return -1;
+      const cmp = (a.releaseDate || '').localeCompare(b.releaseDate || '');
+      if (cmp !== 0) return sortDirection === 'asc' ? cmp : -cmp;
+      return a.displayTitle.localeCompare(b.displayTitle, undefined, { sensitivity: 'base' });
+    });
+  } else {
+    // Default: created_at (most recently added physical copy in the collection)
+    groupedEntries.sort((a, b) => {
+      const cmp = a.latestAddedAt.localeCompare(b.latestAddedAt);
+      if (cmp !== 0) return sortDirection === 'asc' ? cmp : -cmp;
+      return b.rep.id - a.rep.id;
+    });
   }
 
-  const pageMediaIds = mediaRows.map((m) => m.id);
+  const pageEntries = groupedEntries.slice(offset, offset + limitNum);
+  const pageMediaIds = pageEntries.flatMap((entry) => entry.rows.map((r) => Number(r.id)));
 
   // Batch fetch series associations for the page (if not already loaded)
   if (!isSeriesSort && pageMediaIds.length > 0) {
@@ -468,8 +570,10 @@ export async function queryCollectionMedia({
       .select('media_id', 'series_id', 'sort_order');
 
     const seriesIds = new Set<number>();
-    mediaRows.forEach((m) => {
-      if (m.primary_series_id) seriesIds.add(m.primary_series_id);
+    pageEntries.forEach((entry) => {
+      entry.rows.forEach((m) => {
+        if (m.primary_series_id) seriesIds.add(m.primary_series_id);
+      });
     });
     allMovieSeriesAssocs.forEach((a) => seriesIds.add(a.series_id));
 
@@ -615,25 +719,56 @@ export async function queryCollectionMedia({
   }
 
   // Build response items
-  const items = mediaRows.map((m) => {
-    const mediaSeries = allMovieSeriesAssocs
-      .filter((a) => a.media_id === m.id)
-      .map((a) => seriesById.get(a.series_id))
-      .filter(Boolean);
+  const items = pageEntries.map((entry) => {
+    const m = entry.rep;
+    const entryMediaIds = new Set(entry.rows.map((r) => Number(r.id)));
 
-    if (m.primary_series_id) {
-      const idx = mediaSeries.findIndex((s: any) => s.id === m.primary_series_id);
+    const seriesSeen = new Set<number>();
+    const mediaSeries: any[] = [];
+    for (const a of allMovieSeriesAssocs) {
+      if (!entryMediaIds.has(Number(a.media_id))) continue;
+      const s = seriesById.get(a.series_id);
+      if (s && !seriesSeen.has(s.id)) {
+        seriesSeen.add(s.id);
+        mediaSeries.push(s);
+      }
+    }
+
+    const preferredSeriesId = entry.rows.find((r) => r.primary_series_id)?.primary_series_id;
+    if (preferredSeriesId) {
+      const idx = mediaSeries.findIndex((s: any) => s.id === preferredSeriesId);
       if (idx > 0) {
         const [preferred] = mediaSeries.splice(idx, 1);
         mediaSeries.unshift(preferred);
       } else if (idx === -1) {
-        const preferred = seriesById.get(m.primary_series_id);
+        const preferred = seriesById.get(preferredSeriesId);
         if (preferred) mediaSeries.unshift(preferred);
       }
     }
 
-    const ownedItemsMap = itemsByMediaId.get(m.id);
-    const ownedItems = ownedItemsMap ? Array.from(ownedItemsMap.values()) : [];
+    // Merge and deduplicate physical items across all media rows in this entry (e.g., Complete Series box sets)
+    const ownedItemsMap = new Map<number, any>();
+    for (const row of entry.rows) {
+      const perMedia = itemsByMediaId.get(Number(row.id));
+      if (!perMedia) continue;
+      for (const [piId, pi] of perMedia.entries()) {
+        if (!ownedItemsMap.has(piId)) {
+          ownedItemsMap.set(piId, {
+            ...pi,
+            formats: [...(pi.formats || [])],
+          });
+        } else {
+          const existing = ownedItemsMap.get(piId)!;
+          existing.formats = Array.from(
+            new Set<string>([...(existing.formats || []), ...(pi.formats || [])])
+          ).sort(compareFormats);
+          const mergedVersions = parseEditionTags([existing.version_notes, pi.version_notes]);
+          existing.version_notes = mergedVersions.length > 0 ? mergedVersions.join(', ') : null;
+        }
+      }
+    }
+
+    const ownedItems = Array.from(ownedItemsMap.values());
 
     // Sort formats on each physical item cleanly
     ownedItems.forEach((pi) => {
@@ -655,6 +790,80 @@ export async function queryCollectionMedia({
     const owned_formats = Array.from(ownedFormatsSet).sort(compareFormats);
     const owned_editions = parseEditionTags(rawEditions);
     const owned_versions = parseEditionTags(rawVersions);
+
+    if (entry.isTVShow) {
+      const tv_show_seasons = entry.rows.map((seasonRow) => {
+        const perMedia = itemsByMediaId.get(Number(seasonRow.id));
+        const seasonItems = perMedia ? Array.from(perMedia.values()) : [];
+        const seasonFormats = new Set<string>();
+        const seasonPhysicalItemIds: number[] = [];
+        for (const pi of seasonItems) {
+          seasonPhysicalItemIds.push(Number(pi.id));
+          const fmts = pi.formats && pi.formats.length > 0 ? pi.formats : pi.physical_format || [];
+          fmts.forEach((f: string) => seasonFormats.add(f));
+        }
+        return {
+          id: Number(seasonRow.id),
+          title: seasonRow.title,
+          season_number: seasonRow.season_number ?? null,
+          episode_count: seasonRow.episode_count ?? null,
+          release_date: seasonRow.release_date || null,
+          cover_art_url: seasonRow.cover_art_url || null,
+          synopsis: seasonRow.synopsis || null,
+          formats: Array.from(seasonFormats).sort(compareFormats),
+          physical_item_ids: seasonPhysicalItemIds,
+        };
+      });
+
+      const totalEpisodes = entry.rows.reduce(
+        (sum, r) => sum + (Number(r.episode_count) || 0),
+        0
+      );
+      const hasEpisodeCount = entry.rows.some((r) => r.episode_count != null);
+      const coverArtRow = entry.rows.find((r) => r.cover_art_url) || m;
+      const synopsisRow = entry.rows.find((r) => r.synopsis) || m;
+      const directorRow = entry.rows.find((r) => r.director) || m;
+      const castRow = entry.rows.find((r) => r.cast && safeParseJsonArray(r.cast).length > 0) || m;
+      const genresRow = entry.rows.find((r) => r.genres && safeParseJsonArray(r.genres).length > 0) || m;
+      const ratedRow = entry.rows.find((r) => r.letterboxd_rating != null) || m;
+
+      return {
+        id: m.id,
+        title: entry.displayTitle,
+        original_title: m.original_title || null,
+        original_language: m.original_language || null,
+        tmdb_id: m.tv_show_tmdb_id || m.tmdb_id,
+        synopsis: synopsisRow.synopsis,
+        cover_art_url: coverArtRow.cover_art_url,
+        release_date: entry.releaseDate,
+        director: directorRow.director,
+        cast: safeParseJsonArray<string>(castRow.cast),
+        genres: safeParseJsonArray<{ id: number; name: string }>(genresRow.genres),
+        series: mediaSeries.length > 0 ? mediaSeries : undefined,
+        primary_series_id: preferredSeriesId ?? m.primary_series_id,
+        media_type: 'tv_season',
+        tv_show_tmdb_id: m.tv_show_tmdb_id,
+        tv_show_name: entry.displayTitle,
+        season_number: entry.rows.length === 1 ? m.season_number : null,
+        season_count: entry.rows.length,
+        tv_show_seasons,
+        episode_count: hasEpisodeCount ? totalEpisodes : null,
+        letterboxd_rating: ratedRow.letterboxd_rating ?? null,
+        letterboxd_liked: entry.rows.some((r) => Boolean(r.letterboxd_liked)),
+        letterboxd_watched: entry.rows.some((r) => Boolean(r.letterboxd_watched)),
+        letterboxd_last_watched_date: ratedRow.letterboxd_last_watched_date || null,
+        letterboxd_rewatch: entry.rows.some((r) => Boolean(r.letterboxd_rewatch)),
+        letterboxd_uri: ratedRow.letterboxd_uri || null,
+        letterboxd_updated_at: ratedRow.letterboxd_updated_at || null,
+        created_at: m.created_at,
+        updated_at: m.updated_at,
+        owned_formats,
+        owned_editions,
+        owned_versions,
+        physical_item_count: ownedItems.length,
+        physical_items: ownedItems,
+      };
+    }
 
     return {
       id: m.id,

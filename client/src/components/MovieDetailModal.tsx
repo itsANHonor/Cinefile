@@ -1,9 +1,8 @@
-import React, { useEffect, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useState } from 'react';
 import { CollectionMedia } from '../types';
-import { lockBodyScroll } from './ui/Sheet';
 import { Button } from './ui/Button';
 import { VisuallyHidden } from './ui/VisuallyHidden';
+import { ModalShell } from './ui/ModalShell';
 import { formatBadgeClasses } from '../lib/formats';
 import { parseEditionTags } from '../lib/editionTags';
 import { getDistinctOriginalTitle } from '../lib/titles';
@@ -21,15 +20,6 @@ interface MovieDetailModalProps {
   onFilterByGenre?: (genreId: number) => void;
   loadingPhysicalItemId?: number | null;
 }
-
-const focusableSelector = [
-  'button:not([disabled])',
-  '[href]',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
 const formatColor = (format: string) =>
   formatBadgeClasses[format] || 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
@@ -49,69 +39,11 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   onFilterByGenre,
   loadingPhysicalItemId = null,
 }) => {
-  const panelRef = useRef<HTMLDivElement>(null);
-  const previouslyFocused = useRef<Element | null>(null);
+  const [selectedSeasonId, setSelectedSeasonId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-    previouslyFocused.current = document.activeElement;
-    const timer = requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      const focusable = panel.querySelectorAll<HTMLElement>(focusableSelector);
-      (focusable[0] ?? panel).focus();
-    });
-    const handleDocumentKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', handleDocumentKeyDown);
-    const restore = lockBodyScroll(true);
-    return () => {
-      cancelAnimationFrame(timer);
-      document.removeEventListener('keydown', handleDocumentKeyDown);
-      restore();
-      if (previouslyFocused.current instanceof HTMLElement) {
-        previouslyFocused.current.focus();
-      }
-    };
-  }, [isOpen, onClose]);
-
-  const handleKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector));
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    },
-    [onClose]
-  );
-
-  const handleBackdropClick = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      if (event.target === event.currentTarget) {
-        onClose();
-      }
-    },
-    [onClose]
-  );
+    setSelectedSeasonId(null);
+  }, [media?.id, isOpen]);
 
   if (!isOpen || !media) return null;
 
@@ -122,8 +54,16 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       })()
     : null;
   const isTVSeason = media.media_type === 'tv_season';
+  const seasons = isTVSeason ? (media.tv_show_seasons ?? []) : [];
+  const isTVShowGroup = isTVSeason && seasons.length > 1;
+  const selectedSeason = isTVShowGroup
+    ? seasons.find((s) => s.id === selectedSeasonId) ?? null
+    : null;
   const distinctOriginalTitle = getDistinctOriginalTitle(media);
   const ownedItems = media.physical_items ?? [];
+  const displayedItems = selectedSeason
+    ? ownedItems.filter((item) => selectedSeason.physical_item_ids.includes(item.id))
+    : ownedItems;
   const ownedFormats = media.owned_formats ?? [];
   const ownedVersions = media.owned_versions ?? [];
   const directorNames = media.director
@@ -133,22 +73,13 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         .filter(Boolean)
     : [];
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6 backdrop-blur-md"
-      onClick={handleBackdropClick}
-      role="presentation"
-      aria-hidden="false"
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="movie-detail-title"
+      panelClassName="grid max-h-[88dvh] w-full max-w-6xl overflow-hidden rounded-2xl bg-surface-raised shadow-2xl ring-1 ring-white/10 outline-none lg:grid-cols-[46%_54%]"
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="movie-detail-title"
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className="grid max-h-[88dvh] w-full max-w-6xl overflow-hidden rounded-2xl bg-surface-raised shadow-2xl ring-1 ring-white/10 outline-none lg:grid-cols-[46%_54%]"
-      >
         {/* Left Stage: Ambient Movie Poster Showcase */}
         <div className="relative flex min-h-[320px] flex-col items-center justify-center overflow-hidden bg-neutral-950 p-6 sm:p-10 lg:min-h-[600px]">
           {media.cover_art_url && (
@@ -161,7 +92,11 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/50" />
 
-          {media.physical_item_count > 1 && (
+          {isTVShowGroup ? (
+            <div className="absolute left-4 top-4 z-20 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white backdrop-blur-md ring-1 ring-white/15">
+              <span>{seasons.length} seasons owned</span>
+            </div>
+          ) : media.physical_item_count > 1 && (
             <div className="absolute left-4 top-4 z-20 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white backdrop-blur-md ring-1 ring-white/15">
               <span>{media.physical_item_count} physical releases owned</span>
             </div>
@@ -208,8 +143,13 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
           <div className="flex items-center justify-between gap-4 border-b border-subtle px-6 py-4">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs font-semibold uppercase tracking-wider text-content-muted">
-                {isTVSeason ? 'TV Season' : 'Movie'}
+                {isTVShowGroup ? 'TV Show' : isTVSeason ? 'TV Season' : 'Movie'}
               </span>
+              {isTVShowGroup && (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-medium text-purple-800 dark:bg-purple-900/35 dark:text-purple-200">
+                  {seasons.length} seasons
+                </span>
+              )}
               {media.physical_item_count > 0 && (
                 <span className="inline-flex shrink-0 items-center rounded-full bg-surface-sunken px-2 py-0.5 text-[11px] font-medium text-content-muted">
                   {media.physical_item_count}{' '}
@@ -218,7 +158,7 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {onEditMovie && (
+              {onEditMovie && !isTVShowGroup && (
                 <Button
                   type="button"
                   variant="secondary"
@@ -328,7 +268,11 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         <span className="rounded bg-purple-600/90 px-1.5 py-0.5 text-xs font-semibold text-white">
                           TV
                         </span>
-                        {media.season_number != null && <span>Season {media.season_number}</span>}
+                        {isTVShowGroup ? (
+                          <span>{seasons.length} seasons</span>
+                        ) : (
+                          media.season_number != null && <span>Season {media.season_number}</span>
+                        )}
                         {media.episode_count != null && (
                           <span>
                             ({media.episode_count}{' '}
@@ -394,6 +338,60 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 )}
               </div>
 
+              {/* Owned Seasons Selector for Grouped TV Shows */}
+              {isTVShowGroup && (
+                <div className="border-t border-subtle/60 pt-4" data-testid="tv-show-seasons-section">
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-content-muted">
+                    Seasons in your collection
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter releases by season">
+                    <button
+                      type="button"
+                      aria-pressed={selectedSeasonId === null}
+                      onClick={() => setSelectedSeasonId(null)}
+                      className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        selectedSeasonId === null
+                          ? 'border-primary-600 bg-primary-600 text-white'
+                          : 'border-subtle bg-surface text-content-muted hover:border-primary-400 hover:text-content'
+                      }`}
+                    >
+                      All ({seasons.length})
+                    </button>
+                    {seasons.map((season) => {
+                      const isSelected = selectedSeasonId === season.id;
+                      const seasonLabel =
+                        season.season_number === 0
+                          ? 'Specials'
+                          : season.season_number != null
+                            ? `Season ${season.season_number}`
+                            : season.title;
+                      const epTitle =
+                        season.episode_count != null
+                          ? `${seasonLabel} · ${season.episode_count} ${
+                              season.episode_count === 1 ? 'episode' : 'episodes'
+                            }`
+                          : seasonLabel;
+                      return (
+                        <button
+                          key={season.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          title={epTitle}
+                          onClick={() => setSelectedSeasonId(isSelected ? null : season.id)}
+                          className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            isSelected
+                              ? 'border-primary-600 bg-primary-600 text-white'
+                              : 'border-subtle bg-surface text-content-muted hover:border-primary-400 hover:text-content'
+                          }`}
+                        >
+                          {seasonLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Synopsis */}
               {media.synopsis && (
                 <div>
@@ -426,13 +424,23 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 id="movie-owned-releases-heading"
                 className="text-[11px] font-semibold uppercase tracking-wider text-content-muted"
               >
-                In your collection ({ownedItems.length}{' '}
-                {ownedItems.length === 1 ? 'release' : 'releases'})
+                In your collection ({displayedItems.length}{' '}
+                {displayedItems.length === 1 ? 'release' : 'releases'}
+                {selectedSeason
+                  ? ` · ${
+                      selectedSeason.season_number === 0
+                        ? 'Specials'
+                        : selectedSeason.season_number != null
+                          ? `Season ${selectedSeason.season_number}`
+                          : selectedSeason.title
+                    }`
+                  : ''}
+                )
               </h3>
             </div>
 
             <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
-              {ownedItems.map((item) => {
+              {displayedItems.map((item) => {
                 const itemFormats =
                   item.formats && item.formats.length > 0 ? item.formats : item.physical_format;
                 const itemEditionTags = parseEditionTags(item.edition_notes);
@@ -575,7 +583,7 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           size="sm"
                           isLoading={isLoadingThis}
                           disabled={loadingPhysicalItemId !== null}
-                          onClick={() => onViewPhysicalItem(item.id, media.id)}
+                          onClick={() => onViewPhysicalItem(item.id, selectedSeason?.id ?? media.id)}
                           aria-label={`View release ${item.name}`}
                         >
                           View item
@@ -613,9 +621,7 @@ const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             </div>
           </section>
         </div>
-      </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 };
 

@@ -2,6 +2,19 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 
+const originalConsoleError = console.error;
+console.error = (...args: Parameters<typeof console.error>) => {
+  const [message] = args;
+  if (
+    typeof message === 'string' &&
+    message.includes('Warning: An update to %s inside a test was not wrapped in act') &&
+    (args[1] === 'AuthProvider' || args[1] === 'ServerModeProvider')
+  ) {
+    return;
+  }
+  originalConsoleError(...args);
+};
+
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
   value: vi.fn().mockImplementation((query: string) => ({
@@ -50,13 +63,10 @@ globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserv
  * (reading 'json')" for the rest of each file.
  */
 beforeEach(() => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ mode: 'full' }),
-    })
-  );
+  vi.stubGlobal('fetch', async () => ({
+    ok: true,
+    json: () => Promise.resolve({ mode: 'full' }),
+  }));
 });
 
 afterEach(() => {

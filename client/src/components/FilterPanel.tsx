@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { PhysicalFormat } from '../types';
 import { PHYSICAL_FORMATS } from '../lib/formats';
+import { formatStarString } from './LetterboxdBadge';
 import { Chip } from './ui/Chip';
 import { SEGMENTED_TRACK_CLASSES, segmentedItemClasses } from './ui/SegmentedControl';
 import { lockBodyScroll } from './ui/Sheet';
@@ -24,6 +25,7 @@ interface ActiveFilterInput {
   selectedSeries?: number[];
   director?: string;
   actor?: string;
+  selectedRatings?: number[];
   mediaType?: 'all' | 'movie' | 'tv_season';
   archived?: boolean;
 }
@@ -38,6 +40,7 @@ export const countActiveFilters = ({
   selectedSeries = [],
   director = '',
   actor = '',
+  selectedRatings = [],
   mediaType = 'all',
   archived = false,
 }: ActiveFilterInput): number => {
@@ -51,6 +54,7 @@ export const countActiveFilters = ({
     selectedSeries.length +
     (director.trim() ? 1 : 0) +
     (actor.trim() ? 1 : 0) +
+    selectedRatings.length +
     (mediaType === 'all' ? 0 : 1) +
     (archived ? 1 : 0)
   );
@@ -65,11 +69,13 @@ interface FilterPanelProps {
   selectedEditions?: string[];
   selectedVersions?: string[];
   selectedSeries?: number[];
+  selectedRatings?: number[];
   availableGenres: Array<{ id: number; name: string }>;
   availableDecades: string[];
   availableEditions?: Array<{ tag: string; count?: number }>;
   availableVersions?: Array<{ tag: string; count?: number }>;
   availableSeries?: Array<{ id: number; name: string; count?: number }>;
+  availableRatings?: Array<{ rating: number; count?: number }>;
   mediaType?: 'all' | 'movie' | 'tv_season';
   archived?: boolean;
   showArchivedFilter?: boolean;
@@ -79,6 +85,7 @@ interface FilterPanelProps {
   onEditionsChange?: (editions: string[]) => void;
   onVersionsChange?: (versions: string[]) => void;
   onSeriesChange?: (series: number[]) => void;
+  onRatingsChange?: (ratings: number[]) => void;
   onMediaTypeChange?: (mediaType: 'all' | 'movie' | 'tv_season') => void;
   onArchivedChange?: (archived: boolean) => void;
   onClearFilters: () => void;
@@ -100,11 +107,13 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
   selectedEditions = [],
   selectedVersions = [],
   selectedSeries = [],
+  selectedRatings = [],
   availableGenres,
   availableDecades,
   availableEditions = [],
   availableVersions = [],
   availableSeries = [],
+  availableRatings = [],
   mediaType = 'all',
   archived = false,
   showArchivedFilter = false,
@@ -114,6 +123,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
   onEditionsChange,
   onVersionsChange,
   onSeriesChange,
+  onRatingsChange,
   onMediaTypeChange,
   onArchivedChange,
   onClearFilters,
@@ -251,6 +261,15 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
     }
   };
 
+  const handleRatingToggle = (ratingValue: number) => {
+    if (!onRatingsChange) return;
+    if (selectedRatings.includes(ratingValue)) {
+      onRatingsChange(selectedRatings.filter((r) => r !== ratingValue));
+    } else {
+      onRatingsChange([...selectedRatings, ratingValue].sort((a, b) => b - a));
+    }
+  };
+
   const activeCount = countActiveFilters({
     format,
     selectedGenres,
@@ -258,6 +277,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
     selectedEditions,
     selectedVersions,
     selectedSeries,
+    selectedRatings,
     mediaType,
     archived: showArchivedFilter && archived,
   });
@@ -372,6 +392,13 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
               ))}
               {selectedSeries.map((id) => (
                 <Chip key={`series-${id}`} label={seriesName(id)} onRemove={() => handleSeriesToggle(id)} />
+              ))}
+              {selectedRatings.map((ratingValue) => (
+                <Chip
+                  key={`rating-${ratingValue}`}
+                  label={formatStarString(ratingValue)}
+                  onRemove={() => handleRatingToggle(ratingValue)}
+                />
               ))}
             </div>
           )}
@@ -579,7 +606,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
             <section>
               <div className="flex items-baseline justify-between mb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                  Movie Versions
+                  Cut / Version
                 </h3>
                 {selectedVersions.length > 0 && (
                   <button
@@ -592,7 +619,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                 )}
               </div>
               {availableVersions.length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400">No version tags available</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">No cut/version tags available</p>
               ) : (
                 <>
                   {availableVersions.length > 10 && (
@@ -601,7 +628,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                         type="text"
                         value={versionQuery}
                         onChange={(e) => setVersionQuery(e.target.value)}
-                        placeholder="Find a version tag..."
+                        placeholder="Find a cut/version tag..."
                         className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-gray-100 dark:bg-gray-800 border border-transparent focus:border-primary-500 focus:bg-white dark:focus:bg-gray-900 focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-offset-2 focus-visible:ring-offset-surface text-gray-900 dark:text-gray-100 placeholder-gray-500"
                       />
                       <svg
@@ -616,7 +643,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                   )}
                   {filteredVersions.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400">
-                      No version tags match "{versionQuery}"
+                      No cut/version tags match "{versionQuery}"
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
@@ -640,7 +667,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
             <section>
               <div className="flex items-baseline justify-between mb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                  Edition Tags
+                  Release / Edition
                 </h3>
                 {selectedEditions.length > 0 && (
                   <button
@@ -653,7 +680,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                 )}
               </div>
               {availableEditions.length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400">No edition tags available</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">No release/edition tags available</p>
               ) : (
                 <>
                   {availableEditions.length > 10 && (
@@ -662,7 +689,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                         type="text"
                         value={editionQuery}
                         onChange={(e) => setEditionQuery(e.target.value)}
-                        placeholder="Find an edition tag..."
+                        placeholder="Find a release/edition tag..."
                         className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-gray-100 dark:bg-gray-800 border border-transparent focus:border-primary-500 focus:bg-white dark:focus:bg-gray-900 focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-offset-2 focus-visible:ring-offset-surface text-gray-900 dark:text-gray-100 placeholder-gray-500"
                       />
                       <svg
@@ -677,7 +704,7 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                   )}
                   {filteredEditions.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400">
-                      No edition tags match "{editionQuery}"
+                      No release/edition tags match "{editionQuery}"
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
@@ -694,6 +721,46 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                   )}
                 </>
               )}
+            </section>
+          )}
+
+          {onRatingsChange && (availableRatings.length > 0 || selectedRatings.length > 0) && (
+            <section>
+              <div className="flex items-baseline justify-between mb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  Letterboxd rating
+                </h3>
+                {selectedRatings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onRatingsChange([])}
+                    className="text-xs text-primary-600 dark:text-primary-400 hover:underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {[5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 1, 0.5]
+                  .filter(
+                    (val) =>
+                      availableRatings.some((r) => r.rating === val) ||
+                      selectedRatings.includes(val)
+                  )
+                  .map((val) => {
+                    const facet = availableRatings.find((r) => r.rating === val);
+                    const starLabel = formatStarString(val);
+                    const label = facet?.count != null ? `${starLabel} (${facet.count})` : starLabel;
+                    return (
+                      <Chip
+                        key={`rating-opt-${val}`}
+                        label={label}
+                        selected={selectedRatings.includes(val)}
+                        onClick={() => handleRatingToggle(val)}
+                      />
+                    );
+                  })}
+              </div>
             </section>
           )}
 

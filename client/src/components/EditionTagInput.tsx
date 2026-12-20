@@ -8,12 +8,16 @@ export interface EditionTagInputProps {
   onChange: (value: string) => void;
   availableTags?: CollectionFacetEdition[];
   presetTags?: readonly string[];
+  presetLabel?: string;
+  secondaryPresetTags?: readonly string[];
+  secondaryPresetLabel?: string;
+  tone?: 'edition' | 'version';
   placeholder?: string;
   className?: string;
 }
 
 /**
- * Letterboxd-style tag input for Edition Notes and Movie Versions.
+ * Letterboxd-style tag input for Release / Edition tags and Cut / Version tags.
  * - Displays committed tags as removable tag pills.
  * - Autocompletes against existing tags in the collection and optional presets as the user types.
  * - Commits tags on Enter, Tab, comma, suggestion click, or input blur.
@@ -24,6 +28,10 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
   onChange,
   availableTags = [],
   presetTags = [],
+  presetLabel = 'Presets:',
+  secondaryPresetTags = [],
+  secondaryPresetLabel = 'Presentation:',
+  tone = 'version',
   placeholder = "Add edition tags (e.g., Steelbook, Collector's Edition, Criterion)...",
   className = '',
 }) => {
@@ -46,14 +54,14 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
     for (const item of availableTags) {
       map.set(item.tag.toLowerCase(), item);
     }
-    for (const preset of presetTags) {
+    for (const preset of [...presetTags, ...secondaryPresetTags]) {
       const key = preset.toLowerCase();
       if (!map.has(key)) {
         map.set(key, { tag: preset, count: 0 });
       }
     }
     return Array.from(map.values());
-  }, [availableTags, presetTags]);
+  }, [availableTags, presetTags, secondaryPresetTags]);
 
   // Map lowercase tag -> canonical existing tag name
   const canonicalLookup = useMemo(() => {
@@ -250,6 +258,27 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
     () => presetTags.filter((p) => !committedLowerSet.has(p.toLowerCase())),
     [presetTags, committedLowerSet]
   );
+  const availableSecondaryPresets = useMemo(
+    () => secondaryPresetTags.filter((p) => !committedLowerSet.has(p.toLowerCase())),
+    [secondaryPresetTags, committedLowerSet]
+  );
+
+  const isEditionTone = tone === 'edition';
+  const pillClasses = isEditionTone
+    ? 'border-amber-200 bg-amber-100/80 text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/35 dark:text-amber-200'
+    : 'border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-800 dark:bg-primary-900/40 dark:text-primary-300';
+  const pillRemoveHoverClasses = isEditionTone
+    ? 'hover:bg-amber-200/80 dark:hover:bg-amber-800/60'
+    : 'hover:bg-primary-100 dark:hover:bg-primary-800/60';
+  const presetHoverClasses = isEditionTone
+    ? 'hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900 dark:hover:border-amber-700 dark:hover:bg-amber-900/30 dark:hover:text-amber-200'
+    : 'hover:border-primary-300 hover:bg-primary-50 hover:text-primary-700 dark:hover:border-primary-700 dark:hover:bg-primary-900/30 dark:hover:text-primary-300';
+  const suggestionActiveClasses = isEditionTone
+    ? 'bg-amber-50 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+    : 'bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-200';
+  const listboxLabel = isEditionTone
+    ? 'Suggested release / edition tags'
+    : 'Suggested cut / version tags';
 
   return (
     <div ref={containerRef} onBlur={handleBlur} className={`relative ${className}`}>
@@ -260,7 +289,7 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
         {committedTags.map((tag, idx) => (
           <span
             key={`${tag.toLowerCase()}-${idx}`}
-            className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 pl-2.5 pr-1 py-0.5 text-xs font-medium text-primary-700 dark:border-primary-800 dark:bg-primary-900/40 dark:text-primary-300"
+            className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1 py-0.5 text-xs font-medium ${pillClasses}`}
           >
             <span>{tag}</span>
             <button
@@ -270,7 +299,7 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
                 removeTag(idx);
               }}
               aria-label={`Remove ${tag} tag`}
-              className="rounded-full p-0.5 hover:bg-primary-100 dark:hover:bg-primary-800/60 transition-colors"
+              className={`rounded-full p-0.5 transition-colors ${pillRemoveHoverClasses}`}
             >
               <svg
                 className="h-3 w-3"
@@ -311,7 +340,7 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
         <ul
           id={listboxId}
           role="listbox"
-          aria-label="Suggested edition tags"
+          aria-label={listboxLabel}
           className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
         >
           {suggestions.map((item, idx) => {
@@ -329,7 +358,7 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
                 onMouseEnter={() => setHighlightedIndex(idx)}
                 className={`flex cursor-pointer items-center justify-between px-3 py-2 text-sm transition-colors ${
                   isHighlighted
-                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-200'
+                    ? suggestionActiveClasses
                     : 'text-gray-800 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/60'
                 }`}
               >
@@ -345,19 +374,38 @@ export const EditionTagInput: React.FC<EditionTagInputProps> = ({
         </ul>
       )}
 
-      {availablePresets.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Quick-add presets">
-          <span className="text-xs text-gray-500 dark:text-gray-400 mr-0.5">Presets:</span>
-          {availablePresets.slice(0, 8).map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              onClick={() => addTag(preset)}
-              className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700 hover:border-primary-300 hover:bg-primary-50 hover:text-primary-700 dark:border-gray-600 dark:bg-gray-700/60 dark:text-gray-300 dark:hover:border-primary-700 dark:hover:bg-primary-900/30 dark:hover:text-primary-300 transition-colors"
-            >
-              <span>+ {preset}</span>
-            </button>
-          ))}
+      {(availablePresets.length > 0 || availableSecondaryPresets.length > 0) && (
+        <div className="mt-2 space-y-1.5">
+          {availablePresets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="Quick-add presets">
+              <span className="text-xs text-gray-500 dark:text-gray-400 mr-0.5">{presetLabel}</span>
+              {availablePresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => addTag(preset)}
+                  className={`inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700 dark:border-gray-600 dark:bg-gray-700/60 dark:text-gray-300 transition-colors ${presetHoverClasses}`}
+                >
+                  <span>+ {preset}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {availableSecondaryPresets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" aria-label={`Quick-add ${secondaryPresetLabel}`}>
+              <span className="text-xs text-gray-500 dark:text-gray-400 mr-0.5">{secondaryPresetLabel}</span>
+              {availableSecondaryPresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => addTag(preset)}
+                  className={`inline-flex items-center gap-1 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-700 dark:border-gray-600 dark:bg-gray-700/60 dark:text-gray-300 transition-colors ${presetHoverClasses}`}
+                >
+                  <span>+ {preset}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

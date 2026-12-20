@@ -118,4 +118,31 @@ describe('MovieCard', () => {
     expect(handleEdit).toHaveBeenCalledWith(tvSeason);
     expect(handleClick).not.toHaveBeenCalled();
   });
+
+  it('shows seasons badge and hides single-media edit button for grouped TV shows', () => {
+    const tvShow: CollectionMedia = {
+      ...baseMovie,
+      id: 30,
+      title: 'Breaking Bad',
+      media_type: 'tv_season',
+      season_count: 5,
+      physical_item_count: 2,
+      tv_show_seasons: [],
+    };
+
+    renderWithProviders(
+      <MovieCard
+        media={tvShow}
+        onClick={vi.fn()}
+        isEditMode
+        isAuthenticated
+        onEdit={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('movie-seasons-badge')).toHaveTextContent('5 seasons');
+    expect(screen.queryByTestId('movie-copies-badge')).not.toBeInTheDocument();
+    expect(screen.getByText('TV')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Edit Breaking Bad/i })).not.toBeInTheDocument();
+  });
 });

@@ -16,6 +16,7 @@ import {
   getCastWorkKey,
   hasDirectorFilter,
 } from '../utils/person-filter.util';
+import { applyItemRatingFilter, applyMediaRatingFilter } from '../utils/rating-filter.util';
 import { normalizeCost } from '../utils/identifiers.util';
 import { STANDARD_UNIT_MM } from '../constants';
 
@@ -35,7 +36,7 @@ const CANONICAL_FORMATS = [
 
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { format, genres, decades, editions, edition, versions, version, series, director, actor, search, media_type, archived } = req.query;
+    const { format, genres, decades, editions, edition, versions, version, series, director, actor, rating, search, media_type, archived } = req.query;
 
     const isAdmin = isRequestAdmin(req);
     const showArchived = isAdmin && (archived === 'true' || archived === '1');
@@ -170,6 +171,10 @@ router.get('/', async (req: Request, res: Response) => {
 
       if (actor) {
         query = applyItemActorFilter(query, actor);
+      }
+
+      if (rating) {
+        query = applyItemRatingFilter(query, rating);
       }
 
       // Filter by series if specified (multi-select: comma-separated series IDs)
@@ -332,6 +337,10 @@ router.get('/', async (req: Request, res: Response) => {
       totalMoviesQuery = applyMediaActorFilter(totalMoviesQuery, actor);
     }
 
+    if (rating) {
+      totalMoviesQuery = applyMediaRatingFilter(totalMoviesQuery, rating);
+    }
+
     if (series && typeof series === 'string') {
       const seriesIds = series.split(',').map(s => parseInt(s.trim(), 10)).filter(id => !isNaN(id));
       if (seriesIds.length > 0) {
@@ -465,6 +474,10 @@ router.get('/', async (req: Request, res: Response) => {
       totalTVSeasonsQuery = applyMediaActorFilter(totalTVSeasonsQuery, actor);
     }
 
+    if (rating) {
+      totalTVSeasonsQuery = applyMediaRatingFilter(totalTVSeasonsQuery, rating);
+    }
+
     if (series && typeof series === 'string') {
       const seriesIds = series.split(',').map(s => parseInt(s.trim(), 10)).filter(id => !isNaN(id));
       if (seriesIds.length > 0) {
@@ -528,6 +541,9 @@ router.get('/', async (req: Request, res: Response) => {
     }
     if (actor) {
       formatStatsQuery = applyMediaActorFilter(formatStatsQuery, actor);
+    }
+    if (rating) {
+      formatStatsQuery = applyMediaRatingFilter(formatStatsQuery, rating);
     }
     
     const formatStats = await formatStatsQuery
@@ -766,6 +782,34 @@ router.get('/facets', async (req: Request, res: Response) => {
       count: Number(row.count),
     }));
 
+    // Full-collection Letterboxd rating facet counts (distinct physical items per half-star bucket)
+    const ratingRows = await db('physical_item_media as pim')
+      .join('physical_items as pi', 'pim.physical_item_id', 'pi.id')
+      .join('media as m', 'pim.media_id', 'm.id')
+      .where(function() {
+        this.where('pi.archived', 0).orWhereNull('pi.archived');
+      })
+      .whereNotNull('m.letterboxd_rating')
+      .select('pi.id as item_id', 'm.letterboxd_rating');
+
+    const facetRatingSets = new Map<number, Set<number>>();
+    for (const row of ratingRows) {
+      const r = Number(row.letterboxd_rating);
+      if (!Number.isFinite(r) || r < 0.5 || r > 5) continue;
+      const bucket = Math.min(5, Math.max(0.5, Math.round(r * 2) / 2));
+      if (!facetRatingSets.has(bucket)) {
+        facetRatingSets.set(bucket, new Set());
+      }
+      facetRatingSets.get(bucket)!.add(Number(row.item_id));
+    }
+
+    const ratings = Array.from(facetRatingSets.entries())
+      .map(([ratingVal, itemIds]) => ({
+        rating: ratingVal,
+        count: itemIds.size,
+      }))
+      .sort((a, b) => b.rating - a.rating);
+
     res.json({
       genres,
       decades,
@@ -773,6 +817,7 @@ router.get('/facets', async (req: Request, res: Response) => {
       editions,
       versions,
       series,
+      ratings,
     });
   } catch (error) {
     console.error('Error fetching facets:', error);
@@ -976,7 +1021,8 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         'm.tv_show_name',
         'm.season_number',
         'm.episode_count',
-        'm.primary_series_id as media_primary_series_id'
+        'm.primary_series_id as media_primary_series_id',
+        'm.letterboxd_rating'
       );
 
     const totalPhysicalItems = physicalItems.length;
@@ -1017,8 +1063,25 @@ router.get('/dashboard', async (req: Request, res: Response) => {
     let totalTVSeasons = 0;
     let totalEpisodes = 0;
     const tvShowKeys = new Set<string>();
+    const ratingCounts = new Map<number, number>();
+    const RATING_STEPS = [5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 1, 0.5];
+    for (const step of RATING_STEPS) {
+      ratingCounts.set(step, 0);
+    }
+    let totalRated = 0;
+    let ratingSum = 0;
 
     for (const media of uniqueMediaMap.values()) {
+      if (media.letterboxd_rating != null) {
+        const rawRating = Number(media.letterboxd_rating);
+        if (Number.isFinite(rawRating) && rawRating >= 0.5 && rawRating <= 5) {
+          const bucket = Math.min(5, Math.max(0.5, Math.round(rawRating * 2) / 2));
+          ratingCounts.set(bucket, (ratingCounts.get(bucket) || 0) + 1);
+          totalRated += 1;
+          ratingSum += bucket;
+        }
+      }
+
       if (media.media_type === 'tv_season') {
         totalTVSeasons += 1;
         totalEpisodes += Number(media.episode_count) || 0;
@@ -1030,6 +1093,19 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         totalMovies += 1;
       }
     }
+
+    const letterboxdRatings = {
+      totalRated,
+      averageRating: totalRated > 0 ? Math.round((ratingSum / totalRated) * 100) / 100 : null,
+      buckets: RATING_STEPS.map((rating) => {
+        const count = ratingCounts.get(rating) || 0;
+        return {
+          rating,
+          count,
+          percentage: totalRated > 0 ? Math.round((count / totalRated) * 1000) / 10 : 0,
+        };
+      }),
+    };
 
     let multiTitleItemsCount = 0;
     for (const mediaSet of mediaIdsByItemId.values()) {
@@ -1719,6 +1795,7 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         topDirectors,
         topCast,
         topSeries,
+        letterboxdRatings,
       },
       physicalLibrary: {
         totalGroups: shelfGroups.length,

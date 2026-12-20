@@ -25,19 +25,30 @@ export function formatEditionTags(tags: string[]): string {
   return parseEditionTags(tags).join(', ');
 }
 
+export const PRESET_EDITION_TAGS = [
+  'Steelbook',
+  "Collector's Edition",
+  'Special Edition',
+  'Ultimate Edition',
+  'Limited Edition',
+  'Criterion',
+  'Slipcover',
+  'Box Set',
+] as const;
+
 export const PRESET_VERSION_TAGS = [
   'Theatrical',
   'Extended',
   "Director's Cut",
-  'Unrated',
-  'Ultimate Edition',
-  'Special Edition',
   'Final Cut',
+  'Unrated',
   'Redux',
+] as const;
+
+export const PRESET_PRESENTATION_TAGS = [
   'IMAX',
   'Remastered',
   'Open Matte',
-  '3D',
   'Black & White',
 ] as const;
 

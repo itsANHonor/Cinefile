@@ -100,12 +100,26 @@ export interface CollectionMediaPhysicalItem {
   created_at?: string;
 }
 
+export interface CollectionMediaSeason {
+  id: number;
+  title: string;
+  season_number: number | null;
+  episode_count: number | null;
+  release_date?: string | null;
+  cover_art_url?: string | null;
+  synopsis?: string | null;
+  formats: string[];
+  physical_item_ids: number[];
+}
+
 export interface CollectionMedia extends Media {
   owned_formats: string[];
   owned_editions: string[];
   owned_versions: string[];
   physical_item_count: number;
   physical_items: CollectionMediaPhysicalItem[];
+  season_count?: number;
+  tv_show_seasons?: CollectionMediaSeason[];
 }
 
 export interface LetterboxdFuzzySuggestion {
@@ -270,6 +284,8 @@ export interface PhysicalItem {
   // Spine display colors
   spine_color?: string;        // Dominant color for spine display (e.g. '#1a3c5e')
   spine_color_accent?: string; // Text/accent color for spine display (e.g. '#e8d4a0')
+  case_color?: string;         // Case edge color; null falls back to format-derived default
+  spine_display?: 'color' | 'photo' | null; // null = auto (spine photo if one exists)
   // Shelf placement info (populated when fetching)
   shelf_placement?: ShelfPlacement;
   created_at?: string;
@@ -292,6 +308,10 @@ export interface CreatePhysicalItemDto {
   barcode?: string | null;
   asin?: string | null;
   store_links?: Array<{label: string; url: string}>;
+  spine_color?: string | null;
+  spine_color_accent?: string | null;
+  case_color?: string | null;
+  spine_display?: 'color' | 'photo' | null;
   sort_series_id?: number; // Used for sorting by series
   media_primary_series_id?: number; // When set, adds all media to this series
   media: {
@@ -446,6 +466,7 @@ export interface FilterOptions {
   series?: number[]; // Array of series IDs for multi-select
   director?: string;
   actor?: string;
+  ratings?: number[]; // Array of half-star Letterboxd ratings (0.5 - 5.0)
   media_type?: 'all' | 'movie' | 'tv_season';
   archived?: boolean;
   sort_by?: SortField;
@@ -717,6 +738,18 @@ export interface CollectionSpendingStatistics {
   byFormat: FormatSpendingStatItem[];
 }
 
+export interface LetterboxdRatingBucket {
+  rating: number;
+  count: number;
+  percentage: number;
+}
+
+export interface LetterboxdRatingsStatistics {
+  totalRated: number;
+  averageRating: number | null;
+  buckets: LetterboxdRatingBucket[];
+}
+
 export interface CollectionDashboardStatistics {
   overview: {
     totalPhysicalItems: number;
@@ -738,6 +771,7 @@ export interface CollectionDashboardStatistics {
     topDirectors: PersonStatItem[];
     topCast: PersonStatItem[];
     topSeries: SeriesStatItem[];
+    letterboxdRatings?: LetterboxdRatingsStatistics;
   };
   physicalLibrary: {
     totalGroups: number;
@@ -1084,6 +1118,11 @@ export interface CollectionFacetSeries {
   count: number;
 }
 
+export interface CollectionFacetRating {
+  rating: number;
+  count: number;
+}
+
 export interface CollectionFacets {
   genres: CollectionFacetGenre[];
   decades: CollectionFacetDecade[];
@@ -1091,6 +1130,7 @@ export interface CollectionFacets {
   editions?: CollectionFacetEdition[];
   versions?: CollectionFacetEdition[];
   series?: CollectionFacetSeries[];
+  ratings?: CollectionFacetRating[];
 }
 
 // Cover art scraper / picker types

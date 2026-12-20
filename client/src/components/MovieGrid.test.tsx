@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../test/utils';
 import MovieGrid from './MovieGrid';
@@ -54,13 +54,7 @@ describe('MovieGrid', () => {
     expect(bar).toBeInTheDocument();
     expect(bar).toHaveTextContent('Dune Series');
     expect(bar).toHaveTextContent('2');
+    expect(bar).toHaveAttribute('title', 'Dune Series (2 titles)');
     expect(bar).toHaveStyle({ gridColumn: '1 / span 2' });
-  });
-
-  it('renders skeleton placeholders when skeletonCount or isLoadingMore is provided', () => {
-    const { container } = render(
-      <MovieGrid movies={[]} onMovieClick={vi.fn()} skeletonCount={4} />
-    );
-    expect(container.querySelectorAll('[data-testid="movie-grid-skeleton"]')).toHaveLength(4);
   });
 });

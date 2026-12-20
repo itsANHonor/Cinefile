@@ -111,6 +111,7 @@ describe('MediaGrid', () => {
     expect(bar).toBeInTheDocument();
     expect(bar).toHaveTextContent('Dune Series');
     expect(bar).toHaveTextContent('2');
+    expect(bar).toHaveAttribute('title', 'Dune Series (2 items)');
     expect(bar).toHaveStyle({ gridColumn: '1 / span 2' });
   });
 

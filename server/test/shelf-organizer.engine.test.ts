@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { STANDARD_UNIT_MM } from '../types';
+import { STANDARD_UNIT_MM } from '../src/constants';
 import {
   EngineBlock,
   EngineItem,
@@ -10,7 +10,7 @@ import {
   matchBlock,
   planIncrementalShelving,
   winningBlockFor,
-} from '../../../server/src/services/shelf-organizer.engine';
+} from '../src/services/shelf-organizer.engine';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Factories

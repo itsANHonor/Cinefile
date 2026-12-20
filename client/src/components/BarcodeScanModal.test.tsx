@@ -352,4 +352,129 @@ describe('BarcodeScanModal', () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
   });
+
+  it('allows importing an unmatched barcode item manually with title, format, edition notes, and barcode', async () => {
+    const user = userEvent.setup();
+
+    const unmatchedJob: BarcodeLookupJob = {
+      jobId: 'job-unmatched',
+      status: 'completed',
+      total: 1,
+      completed: 1,
+      cachedCount: 0,
+      uncachedCount: 1,
+      estimatedSeconds: 1,
+      currentBarcode: null,
+      quota: mockQuota,
+      startTime: Date.now(),
+      endTime: Date.now(),
+      items: [
+        {
+          barcode: '4988001234567',
+          status: 'not_found',
+          source: 'provider',
+          ownedItems: [],
+          movieMatches: [],
+          tvMatches: [],
+          collectionSuggestion: null,
+        },
+      ],
+    };
+
+    vi.spyOn(apiService, 'startBarcodeLookupJob').mockResolvedValue(unmatchedJob);
+    const bulkCreateSpy = vi
+      .spyOn(apiService, 'bulkCreatePhysicalItems')
+      .mockResolvedValue({
+        successful: [
+          {
+            success: true,
+            originalName: 'Akira (Japanese LD)',
+            physicalItem: { id: 101, name: 'Akira (Japanese LD)' } as any,
+          },
+        ],
+        failed: [],
+        summary: { total: 1, successful: 1, failed: 0 },
+      });
+
+    const onSuccess = vi.fn();
+    renderWithProviders(
+      <BarcodeScanModal isOpen onClose={vi.fn()} onSuccess={onSuccess} />
+    );
+
+    await user.click(screen.getByRole('radio', { name: 'Manual / USB Scanner' }));
+    const manualInput = screen.getByLabelText('Quick Scan / USB Barcode Scanner Input');
+    await user.type(manualInput, '4988001234567{Enter}');
+    await user.click(screen.getByRole('button', { name: /Look Up 1 Barcode/i }));
+
+    expect(await screen.findByText(/No TMDb match required/i)).toBeInTheDocument();
+    expect(screen.getByText('Manual / Unmatched')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Import 0 Items/i })).toBeDisabled();
+
+    const itemNameInput = screen.getByLabelText('Physical Item Name *');
+    await user.type(itemNameInput, 'Akira (Japanese LD)');
+    await user.click(screen.getByRole('button', { name: /\+ LaserDisc/i }));
+
+    const importBtn = screen.getByRole('button', { name: /Import 1 Item/i });
+    expect(importBtn).toBeEnabled();
+    await user.click(importBtn);
+
+    await waitFor(() => {
+      expect(bulkCreateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(bulkCreateSpy).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: 'Akira (Japanese LD)',
+        barcode: '4988001234567',
+        physical_format: ['LaserDisc'],
+        media: expect.objectContaining({
+          title: 'Akira (Japanese LD)',
+          media_type: 'movie',
+        }),
+      }),
+    ]);
+    expect(bulkCreateSpy.mock.calls[0][0][0].media).not.toHaveProperty('tmdb_id');
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks and resumes a suspended AudioContext when switching to Live Camera', async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn().mockResolvedValue(undefined);
+    const bufferStart = vi.fn();
+    const mockCtx = {
+      state: 'suspended',
+      currentTime: 0,
+      destination: {},
+      resume,
+      createBuffer: vi.fn(() => ({})),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        start: bufferStart,
+      })),
+    };
+    const originalAudioContext = (window as any).AudioContext;
+    const originalSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    (window as any).AudioContext = vi.fn(() => mockCtx);
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: false,
+    });
+
+    try {
+      renderWithProviders(
+        <BarcodeScanModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />
+      );
+
+      await user.click(screen.getByRole('radio', { name: 'Live Camera' }));
+      expect((window as any).AudioContext).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalled();
+      expect(bufferStart).toHaveBeenCalledWith(0);
+    } finally {
+      (window as any).AudioContext = originalAudioContext;
+      if (originalSecure) {
+        Object.defineProperty(window, 'isSecureContext', originalSecure);
+      }
+    }
+  });
 });

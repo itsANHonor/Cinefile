@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useToast } from '../context/ToastContext';
 import { useFacets } from '../hooks/useFacets';
 import { PHYSICAL_FORMATS } from '../lib/formats';
-import { PRESET_VERSION_TAGS } from '../lib/editionTags';
+import { PRESET_PRESENTATION_TAGS, PRESET_VERSION_TAGS, parseEditionTags } from '../lib/editionTags';
 import EditionTagInput from './EditionTagInput';
 import { CollectionFacetEdition } from '../types';
 
@@ -46,6 +46,7 @@ const FormatSelector: React.FC<FormatSelectorProps> = ({
 
   const availableFormats = PHYSICAL_FORMATS;
   const resolvedVersionTags = availableVersionTags ?? facets?.versions ?? [];
+  const parsedVersionTagCount = parseEditionTags(versionNotes).length;
 
   const handleFormatToggle = (format: string) => {
     setSelectedFormats(prev => 
@@ -78,7 +79,7 @@ const FormatSelector: React.FC<FormatSelectorProps> = ({
           <div className="p-6 border-b border-gray-200 dark:border-gray-700">
             <div className="flex items-center justify-between">
               <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100">
-                Select Formats &amp; Version
+                Formats &amp; Cut
               </h2>
               <button
                 onClick={onClose}
@@ -90,7 +91,7 @@ const FormatSelector: React.FC<FormatSelectorProps> = ({
               </button>
             </div>
             <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
-              Choose the formats and optional version/cut for <strong>{movieTitle}</strong>
+              Configure this entry for <strong>{movieTitle}</strong> in this release
             </p>
           </div>
 
@@ -145,27 +146,60 @@ const FormatSelector: React.FC<FormatSelectorProps> = ({
               )}
             </div>
 
-            {/* Optional Version / Cut Input */}
+            {/* Optional Cut / Version Input */}
             <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
               <label
                 htmlFor="format-selector-version-notes"
-                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300"
               >
-                Version / Cut
+                Cut / Version
                 <span className="text-xs font-normal text-gray-500 dark:text-gray-400 ml-1.5">
                   (Optional)
                 </span>
               </label>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 mb-2">
+                Applies only to this disc/entry — not the movie globally.
+              </p>
               <EditionTagInput
                 id="format-selector-version-notes"
+                tone="version"
                 value={versionNotes}
                 onChange={setVersionNotes}
                 availableTags={resolvedVersionTags}
+                presetLabel="Cuts:"
                 presetTags={PRESET_VERSION_TAGS}
+                secondaryPresetLabel="Presentation:"
+                secondaryPresetTags={PRESET_PRESENTATION_TAGS}
                 placeholder="e.g., Theatrical, Extended, Director's Cut..."
               />
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                Click a preset or type a custom version. You can add multiple versions or add the movie again for separate discs.
+              {parsedVersionTagCount > 1 && (
+                <p
+                  role="note"
+                  className="mt-2.5 flex items-start gap-1.5 rounded-md border border-primary-200/80 bg-primary-50/70 px-2.5 py-2 text-xs text-primary-900 dark:border-primary-800/60 dark:bg-primary-900/25 dark:text-primary-200"
+                >
+                  <svg
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary-600 dark:text-primary-300"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                  </svg>
+                  <span>
+                    Multiple tags mean this single entry includes all of them (e.g., seamless branching). For separate discs, add <strong>{movieTitle || 'this movie'}</strong> again for each disc.
+                  </span>
+                </p>
+              )}
+              <p className="mt-2.5 text-xs text-gray-500 dark:text-gray-400">
+                Looking for Steelbook, Criterion, or Special Edition? Add those under{' '}
+                <strong className="font-medium text-gray-700 dark:text-gray-300">Release / Edition</strong>{' '}
+                on the item details form.
               </p>
             </div>
           </div>

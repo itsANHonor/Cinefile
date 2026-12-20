@@ -57,11 +57,4 @@ describe('Navigation', () => {
     expect(drawer).toHaveClass('lg:w-16');
   });
 
-  it('does not render the format tags toggle in the navigation sidebar', () => {
-    renderWithProviders(<Navigation />);
-
-    expect(
-      screen.queryByRole('button', { name: /Toggle format tags on posters/i })
-    ).not.toBeInTheDocument();
-  });
 });

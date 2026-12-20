@@ -121,15 +121,15 @@ export const PRESET_VERSION_TAGS = [
   'Theatrical',
   'Extended',
   "Director's Cut",
-  'Unrated',
-  'Ultimate Edition',
-  'Special Edition',
   'Final Cut',
+  'Unrated',
   'Redux',
+] as const;
+
+export const PRESET_PRESENTATION_TAGS = [
   'IMAX',
   'Remastered',
   'Open Matte',
-  '3D',
   'Black & White',
 ] as const;
 
@@ -139,7 +139,7 @@ export function buildCanonicalVersionTagMap(
   const canonical = buildCanonicalEditionTagMap(
     rows.map((r) => ({ edition_notes: r.version_notes }))
   );
-  for (const preset of PRESET_VERSION_TAGS) {
+  for (const preset of [...PRESET_VERSION_TAGS, ...PRESET_PRESENTATION_TAGS]) {
     const key = preset.toLowerCase();
     if (!canonical.has(key)) {
       canonical.set(key, preset);

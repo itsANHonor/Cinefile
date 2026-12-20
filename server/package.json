@@ -1,6 +1,6 @@
 {
   "name": "cinefile-server",
-  "version": "2.1.0-rc.2",
+  "version": "2.1.0-rc.3",
   "description": "Backend server for Cinefile media collection app",
   "main": "dist/index.js",
   "scripts": {
@@ -8,6 +8,8 @@
     "build": "tsc",
     "verify-auth": "node scripts/verify-auth-build.cjs",
     "start": "node dist/index.js",
+    "test": "vitest run --reporter=dot",
+    "test:verbose": "vitest run",
     "migrate:latest": "knex migrate:latest",
     "migrate:rollback": "knex migrate:rollback",
     "migrate:make": "knex migrate:make"
@@ -34,6 +36,7 @@
     "@types/multer": "^1.4.7",
     "@types/node": "^20.5.0",
     "tsx": "^3.12.7",
-    "typescript": "^5.1.6"
+    "typescript": "^5.1.6",
+    "vitest": "^1.6.1"
   }
 }

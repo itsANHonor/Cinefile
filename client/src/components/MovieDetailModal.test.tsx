@@ -140,4 +140,84 @@ describe('MovieDetailModal', () => {
     await user.keyboard('{Escape}');
     expect(handleClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders grouped TV show seasons and filters owned physical releases by selected season', async () => {
+    const user = userEvent.setup();
+    const onViewPhysicalItem = vi.fn();
+
+    const groupedShow: CollectionMedia = {
+      ...richMovie,
+      id: 201,
+      title: 'Twin Peaks',
+      director: 'David Lynch, Mark Frost',
+      media_type: 'tv_season',
+      season_count: 2,
+      episode_count: 30,
+      tv_show_seasons: [
+        {
+          id: 201,
+          title: 'Twin Peaks - Season 1',
+          season_number: 1,
+          episode_count: 8,
+          formats: ['Blu-ray'],
+          physical_item_ids: [301],
+        },
+        {
+          id: 202,
+          title: 'Twin Peaks - Season 2',
+          season_number: 2,
+          episode_count: 22,
+          formats: ['Blu-ray'],
+          physical_item_ids: [302],
+        },
+      ],
+      physical_item_count: 2,
+      physical_items: [
+        {
+          id: 301,
+          name: 'Twin Peaks Season 1 Blu-ray',
+          physical_format: ['Blu-ray'],
+          formats: ['Blu-ray'],
+          thickness_units: 1,
+          media_count: 1,
+        },
+        {
+          id: 302,
+          name: 'Twin Peaks Season 2 Blu-ray',
+          physical_format: ['Blu-ray'],
+          formats: ['Blu-ray'],
+          thickness_units: 1,
+          media_count: 1,
+        },
+      ],
+    };
+
+    render(
+      <MovieDetailModal
+        media={groupedShow}
+        isOpen
+        onClose={vi.fn()}
+        onEditMovie={vi.fn()}
+        onViewPhysicalItem={onViewPhysicalItem}
+      />
+    );
+
+    expect(screen.getByText('TV Show')).toBeInTheDocument();
+    expect(screen.getByText('2 seasons owned')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit Twin Peaks' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('owned-release-301')).toBeInTheDocument();
+    expect(screen.getByTestId('owned-release-302')).toBeInTheDocument();
+
+    const seasonGroup = screen.getByRole('group', { name: 'Filter releases by season' });
+    await user.click(within(seasonGroup).getByRole('button', { name: 'Season 2' }));
+
+    expect(screen.queryByTestId('owned-release-301')).not.toBeInTheDocument();
+    expect(screen.getByTestId('owned-release-302')).toBeInTheDocument();
+    expect(screen.getByText(/In your collection \(1 release · Season 2\)/i)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'View release Twin Peaks Season 2 Blu-ray' })
+    );
+    expect(onViewPhysicalItem).toHaveBeenCalledWith(302, 202);
+  });
 });

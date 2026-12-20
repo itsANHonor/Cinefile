@@ -13,7 +13,7 @@ function wrapperForRoute(initialRoute: string) {
 
 it('parses and serializes a full filter URL', () => {
   const { result } = renderHook(() => useCollectionParams(), {
-    wrapper: wrapperForRoute('/?q=alien&format=DVD&genre=18&series=2,13&director=Lars%20von%20Trier&actor=Kirsten%20Dunst&edition=Steelbook,Criterion&archived=true&sort=release_date.desc'),
+    wrapper: wrapperForRoute('/?q=alien&format=DVD&genre=18&series=2,13&director=Lars%20von%20Trier&actor=Kirsten%20Dunst&rating=3.5,5,4.5&edition=Steelbook,Criterion&archived=true&sort=release_date.desc'),
   });
 
   expect(result.current.params.q).toBe('alien');
@@ -22,6 +22,7 @@ it('parses and serializes a full filter URL', () => {
   expect(result.current.params.series).toEqual([2, 13]);
   expect(result.current.params.director).toBe('Lars von Trier');
   expect(result.current.params.actor).toBe('Kirsten Dunst');
+  expect(result.current.params.ratings).toEqual([5, 4.5, 3.5]);
   expect(result.current.params.decades).toEqual([]);
   expect(result.current.params.editions).toEqual(['Steelbook', 'Criterion']);
   expect(result.current.params.type).toBe('all');
@@ -32,13 +33,14 @@ it('parses and serializes a full filter URL', () => {
 
 it('returns defaults and ignores garbage values', () => {
   const { result } = renderHook(() => useCollectionParams(), {
-    wrapper: wrapperForRoute('/?sort=;drop&genre=abc&type=banana&decade=what&format=Unknown&archived=banana'),
+    wrapper: wrapperForRoute('/?sort=;drop&genre=abc&type=banana&decade=what&format=Unknown&rating=bad,0.1,9&archived=banana'),
   });
 
   expect(result.current.params.q).toBe('');
   expect(result.current.params.formats).toEqual([]);
   expect(result.current.params.genres).toEqual([]);
   expect(result.current.params.decades).toEqual([]);
+  expect(result.current.params.ratings).toEqual([]);
   expect(result.current.params.type).toBe('all');
   expect(result.current.params.archived).toBe(false);
   expect(result.current.params.sortBy).toBe('title');

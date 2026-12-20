@@ -7,12 +7,15 @@ import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useFacets, resetFacetsCache } from '../hooks/useFacets';
 import MediaSearchPanel from './MediaSearchPanel';
+import { BarcodeScanPanel, BarcodeScanStage } from './BarcodeScanModal';
 import StoreLinkManager from './StoreLinkManager';
 import MediaEditModal from './MediaEditModal';
 import FormatSelector from './FormatSelector';
 import PosterSelector, { PosterMovieOption } from './PosterSelector';
 import EditionTagInput from './EditionTagInput';
+import { PRESET_EDITION_TAGS, parseEditionTags } from '../lib/editionTags';
 import { formatCoverSearchQuery, generatePhysicalItemName } from '../lib/tvNaming';
+import { DEFAULT_SPINE_COLOR, defaultCaseColor, findSpinePhoto, getContrastColor } from '../lib/spineColors';
 import { detectBarcode } from '../lib/identifiers';
 import { Sheet } from './ui/Sheet';
 import { Button } from './ui/Button';
@@ -21,6 +24,7 @@ interface MediaFormProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  onBatchSuccess?: () => void;
   editItem?: PhysicalItem | null;
   onDelete?: (itemId: number) => Promise<void> | void;
 }
@@ -80,10 +84,12 @@ function normalizeInitialCustomImages(item?: PhysicalItem | null): CustomImage[]
   return [];
 }
 
-const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editItem, onDelete }) => {
-  console.log('🎬 MediaForm rendered:', { isOpen, editItemId: editItem?.id, editItemName: editItem?.name });
-  
+const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBatchSuccess, editItem, onDelete }) => {
+
   const [showSearch, setShowSearch] = useState(false);
+  const [addMode, setAddMode] = useState<'search' | 'barcode'>('search');
+  const [barcodeStage, setBarcodeStage] = useState<BarcodeScanStage>('capture');
+  const [isBarcodeBusy, setIsBarcodeBusy] = useState(false);
   const [showMediaEditModal, setShowMediaEditModal] = useState(false);
   const [editingMedia, setEditingMedia] = useState<Media | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -135,15 +141,21 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
     width_mm: undefined as number | undefined,
     height_mm: undefined as number | undefined,
     depth_mm: undefined as number | undefined,
+    spine_color: '',
+    spine_color_accent: '',
+    case_color: '',
+    spine_display: null as 'color' | 'photo' | null,
     media_primary_series_id: undefined as number | undefined, // Adds movies to series
     sort_series_id: undefined as number | undefined, // Used for sorting
   });
   const [showDimensions, setShowDimensions] = useState(false);
   const [showSortName, setShowSortName] = useState(false);
+  const [isAutoDetectingColors, setIsAutoDetectingColors] = useState(false);
   const [availableSeries, setAvailableSeries] = useState<Series[]>([]);
   const hasSavedMediaChangesRef = useRef(false);
 
   const handleFormClose = () => {
+    if (isBarcodeBusy) return;
     if (hasSavedMediaChangesRef.current) {
       hasSavedMediaChangesRef.current = false;
       resetFacetsCache();
@@ -155,6 +167,9 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
   useEffect(() => {
     if (!isOpen) {
       setShowSearch(false);
+      setAddMode('search');
+      setBarcodeStage('capture');
+      setIsBarcodeBusy(false);
       setActiveFormTab('details');
       coverPanDragRef.current = null;
       setIsPanningCover(false);
@@ -199,6 +214,10 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
         width_mm: editItem.width_mm,
         height_mm: editItem.height_mm,
         depth_mm: editItem.depth_mm,
+        spine_color: editItem.spine_color || '',
+        spine_color_accent: editItem.spine_color_accent || '',
+        case_color: editItem.case_color || '',
+        spine_display: editItem.spine_display || null,
         media_primary_series_id: undefined, // Don't pre-fill - this is an action, not stored state
         sort_series_id: editItem.sort_series_id || editItem.primary_series_id, // Fallback to legacy
       });
@@ -286,6 +305,10 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
         width_mm: undefined,
         height_mm: undefined,
         depth_mm: undefined,
+        spine_color: '',
+        spine_color_accent: '',
+        case_color: '',
+        spine_display: null,
         media_primary_series_id: undefined,
         sort_series_id: undefined,
       });
@@ -973,6 +996,10 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
           width_mm: formData.width_mm || null,
           height_mm: formData.height_mm || null,
           depth_mm: formData.depth_mm || null,
+          spine_color: formData.spine_color || null,
+          spine_color_accent: formData.spine_color_accent || null,
+          case_color: formData.case_color || null,
+          spine_display: formData.spine_display,
           store_links: storeLinks,
           sort_series_id: formData.sort_series_id,
           media_primary_series_id: formData.media_primary_series_id,
@@ -1158,6 +1185,9 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
   // stacking a second modal on top.
   const hasItemContent = Boolean(editItem) || selectedMovies.length > 0;
   const showSearchStep = showSearch || !hasItemContent;
+  const showBarcodePanel = !editItem && !hasItemContent && addMode === 'barcode';
+  const showAddMethodTabs =
+    !editItem && showSearchStep && !hasItemContent && (addMode === 'search' || barcodeStage === 'capture');
 
   return (
     <>
@@ -1169,21 +1199,88 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
         <div className="flex min-h-screen items-center justify-center p-4">
           <div className="relative flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800">
             {/* Header */}
-            <div className="shrink-0 border-b border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
+            <div
+              className={`shrink-0 border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800 ${
+                showAddMethodTabs ? 'px-6 pt-5 pb-0' : 'p-6'
+              }`}
+            >
               <div className="flex items-center justify-between">
                 <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
                   {editItem ? 'Edit Physical Item' : 'Add New Media'}
                 </h2>
-                <button onClick={handleFormClose} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300">
+                <button
+                  type="button"
+                  onClick={handleFormClose}
+                  disabled={isBarcodeBusy}
+                  aria-label="Close"
+                  className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-50"
+                >
                   <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
               </div>
+              {showAddMethodTabs && (
+                <div
+                  className="mt-4 flex gap-6"
+                  role="tablist"
+                  aria-label="Add method"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    id="add-mode-tab-search"
+                    aria-selected={addMode === 'search'}
+                    onClick={() => setAddMode('search')}
+                    className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                      addMode === 'search'
+                        ? 'border-primary-600 font-semibold text-primary-600 dark:border-primary-400 dark:text-primary-400'
+                        : 'border-transparent font-medium text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <svg className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    </svg>
+                    <span>Search</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="add-mode-tab-barcode"
+                    aria-selected={addMode === 'barcode'}
+                    onClick={() => setAddMode('barcode')}
+                    className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                      addMode === 'barcode'
+                        ? 'border-primary-600 font-semibold text-primary-600 dark:border-primary-400 dark:text-primary-400'
+                        : 'border-transparent font-medium text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <svg className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5v14M7 5v14M11 5v14M15 5v14M17 5v14M21 5v14" />
+                    </svg>
+                    <span>Scan barcodes</span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* Body: media search step, or the item details form */}
-            {showSearchStep ? (
+            {/* Body: barcode scanner, media search step, or the item details form */}
+            {showBarcodePanel ? (
+              <BarcodeScanPanel
+                isActive={isOpen && showBarcodePanel}
+                onClose={handleFormClose}
+                onSuccess={() => {
+                  if (onBatchSuccess) {
+                    onBatchSuccess();
+                  } else {
+                    hasSavedMediaChangesRef.current = true;
+                  }
+                }}
+                onBusyChange={setIsBarcodeBusy}
+                onStageChange={setBarcodeStage}
+                showQuotaInline
+              />
+            ) : showSearchStep ? (
               <div className="min-h-0 flex-1 overflow-y-auto p-6">
                 <MediaSearchPanel
                   onSelect={handleUnifiedSearchSelect}
@@ -1630,11 +1727,15 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
                                       TV
                                     </span>
                                   )}
-                                  {movieWithFormats.version_notes && (
-                                    <span className="ml-2 px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 rounded text-[10px] font-medium">
-                                      {movieWithFormats.version_notes}
+                                  {parseEditionTags(movieWithFormats.version_notes).map((tag) => (
+                                    <span
+                                      key={tag}
+                                      title="Cut / version on this entry"
+                                      className="ml-1.5 px-1.5 py-0.5 bg-primary-100/80 dark:bg-primary-900/40 text-primary-800 dark:text-primary-200 rounded text-[10px] font-medium"
+                                    >
+                                      {tag}
                                     </span>
-                                  )}
+                                  ))}
                                 </p>
                                 <div className="flex flex-wrap gap-1">
                                   {movieWithFormats.formats.map((format) => (
@@ -1655,7 +1756,7 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
                                     handleEditFormats(index);
                                   }}
                                   className="text-gray-400 hover:text-green-600 dark:hover:text-green-400"
-                                  title="Edit formats & version"
+                                  title="Edit formats & cut"
                                 >
                                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
@@ -1862,22 +1963,27 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
                     </div>
                   )}
 
-                  {/* Item Tags */}
+                  {/* Release / Edition */}
                   <div>
                     <label
                       htmlFor="media-form-edition-notes"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300"
                     >
-                      Item Tags
+                      Release / Edition
                     </label>
+                    <p className="mt-0.5 mb-2 text-xs text-gray-500 dark:text-gray-400">
+                      Applies to the whole physical package (all titles inside).
+                    </p>
                     <EditionTagInput
                       id="media-form-edition-notes"
+                      tone="edition"
                       placeholder="e.g., Steelbook, Collector's Edition, Criterion"
                       value={formData.edition_notes}
                       onChange={(edition_notes) => setFormData({ ...formData, edition_notes })}
                       availableTags={facets?.editions ?? []}
+                      presetTags={PRESET_EDITION_TAGS}
                     />
-                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                       Press Enter, Tab, or comma to add a tag. Start typing to match existing tags.
                     </p>
                   </div>
@@ -2014,6 +2120,131 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, editI
                       </div>
                     )}
                   </div>
+
+                  {/* Shelf Spine Appearance (editing only — colors are auto-extracted on creation) */}
+                  {editItem && (() => {
+                    const spinePhoto = findSpinePhoto(customImages);
+                    const allFormats = Array.from(new Set(selectedMovies.flatMap((m) => m.formats ?? [])));
+                    const caseDefault = defaultCaseColor(allFormats);
+                    const effectiveCase = formData.case_color || caseDefault;
+                    const effectiveSpine = formData.spine_color || DEFAULT_SPINE_COLOR;
+                    const effectiveAccent = formData.spine_color_accent || getContrastColor(effectiveSpine);
+                    const photoMode = formData.spine_display !== 'color' && spinePhoto;
+
+                    const handleAutoDetectColors = async () => {
+                      setIsAutoDetectingColors(true);
+                      try {
+                        const result = await apiService.updateSpineColors(editItem.id, { auto_detect: true } as any);
+                        setFormData((prev) => ({
+                          ...prev,
+                          spine_color: result.spine_color || '',
+                          spine_color_accent: result.spine_color_accent || '',
+                        }));
+                      } catch {
+                        toast({ message: 'Could not detect colors — is there cover art for this item?', type: 'error' });
+                      } finally {
+                        setIsAutoDetectingColors(false);
+                      }
+                    };
+
+                    const colorRow = (
+                      label: string,
+                      field: 'spine_color' | 'spine_color_accent' | 'case_color',
+                      fallback: string,
+                      resetLabel?: string
+                    ) => (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          aria-label={label}
+                          value={formData[field] || fallback}
+                          onChange={(e) => setFormData({ ...formData, [field]: e.target.value })}
+                          className="h-8 w-10 flex-shrink-0 cursor-pointer rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 p-0.5"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-gray-700 dark:text-gray-300">{label}</p>
+                          <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                            {formData[field] ? formData[field] : resetLabel ?? 'Auto'}
+                          </p>
+                        </div>
+                        {formData[field] && (
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, [field]: '' })}
+                            className="flex-shrink-0 text-[11px] font-medium text-primary-600 hover:underline dark:text-primary-400"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    );
+
+                    return (
+                      <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Shelf Spine Appearance</p>
+                              <button
+                                type="button"
+                                onClick={handleAutoDetectColors}
+                                disabled={isAutoDetectingColors}
+                                className="flex-shrink-0 text-[11px] font-medium text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400"
+                              >
+                                {isAutoDetectingColors ? 'Detecting…' : 'Auto-detect from cover'}
+                              </button>
+                            </div>
+                            {colorRow('Spine color', 'spine_color', DEFAULT_SPINE_COLOR)}
+                            {colorRow('Title text color', 'spine_color_accent', getContrastColor(effectiveSpine))}
+                            {colorRow(
+                              'Case color',
+                              'case_color',
+                              caseDefault,
+                              `Format default (${caseDefault === '#0f4c9b' ? 'Blu-ray blue' : 'black'})`
+                            )}
+                            {spinePhoto && (
+                              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
+                                <input
+                                  type="checkbox"
+                                  checked={formData.spine_display !== 'color'}
+                                  onChange={(e) =>
+                                    setFormData({ ...formData, spine_display: e.target.checked ? 'photo' : 'color' })
+                                  }
+                                  className="rounded border-gray-300 dark:border-gray-600 text-primary-600 focus:ring-primary-500"
+                                />
+                                Use spine photo on the shelf
+                              </label>
+                            )}
+                          </div>
+                          {/* Live preview */}
+                          <div className="flex-shrink-0 text-center">
+                            <div
+                              data-testid="spine-preview"
+                              aria-hidden="true"
+                              className="relative mx-auto h-28 w-7 overflow-hidden rounded-[2px] border border-black/10 dark:border-white/10"
+                              style={{ backgroundColor: effectiveSpine }}
+                            >
+                              {photoMode ? (
+                                <img src={spinePhoto.url} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                              ) : (
+                                <>
+                                  <div className="absolute inset-x-0 top-0 h-[4px]" style={{ backgroundColor: effectiveCase }} data-case-edge="top" />
+                                  <div className="absolute inset-x-0 bottom-0 h-[4px]" style={{ backgroundColor: effectiveCase }} data-case-edge="bottom" />
+                                  <span
+                                    className="absolute inset-0 flex items-center justify-center text-[6px] font-medium"
+                                    style={{ color: effectiveAccent, writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
+                                  >
+                                    {formData.name || 'Title'}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <p className="mt-1 text-[10px] text-gray-400 dark:text-gray-500">Preview</p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Product Identifiers: Barcode (UPC / EAN) & ASIN */}
                   {(() => {

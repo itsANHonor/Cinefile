@@ -5,21 +5,21 @@ import { CSS } from '@dnd-kit/utilities';
 import { Shelf, ShelfPlacement, STANDARD_UNIT_MM } from '../../types';
 import { IconButton } from '../ui/IconButton';
 import { getCoverFrame, getFramedImageStyle } from '../../lib/imageFrame';
+import {
+  DEFAULT_SPINE_COLOR,
+  findSpinePhoto,
+  getContrastColor,
+  hexToRgba,
+  resolveCaseColor,
+  shouldUseSpinePhoto,
+  SPINE_COVER_TINT_ALPHA,
+} from '../../lib/spineColors';
 import FramedImage from '../FramedImage';
 
-const DEFAULT_SPINE_BG = 'rgba(30, 64, 175, 0.65)';
-const DEFAULT_SPINE_SOLID = '#1e40af';
 const PX_PER_UNIT = 40;
 const HOVER_OVERLAY_WIDTH = 180;
 const HOVER_OVERLAY_MARGIN = 4;
-
-/** Convert a hex color to an rgba string with given alpha */
-function hexToRgba(hex: string, alpha: number): string {
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
+const CASE_EDGE_HEIGHT_PX = 8;
 
 /** Vertical glowing drop indicator line */
 const DropIndicatorLine: React.FC = () => (
@@ -27,15 +27,6 @@ const DropIndicatorLine: React.FC = () => (
     <div className="absolute inset-y-2 left-0 w-1 rounded-full bg-primary-500 shadow-[0_0_8px_2px_rgba(99,102,241,0.5)] animate-pulse" />
   </div>
 );
-
-function getContrastColor(hex: string): string {
-  const r = parseInt(hex.slice(1, 3), 16) / 255;
-  const g = parseInt(hex.slice(3, 5), 16) / 255;
-  const b = parseInt(hex.slice(5, 7), 16) / 255;
-  const toLinear = (c: number) => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-  return luminance > 0.35 ? '#1a1a2e' : '#f0f0f0';
-}
 
 interface ShelfViewProps {
   shelf: Shelf;
@@ -140,9 +131,11 @@ const SortableShelfItem: React.FC<{
   const coverUrl = (item as any).custom_image_url || (item as any).cover_art_url;
   const coverFrame = (item as any).custom_image_url ? getCoverFrame(item as any) : undefined;
   const customSpineColor = (item as any).spine_color as string | undefined;
-  const spineColor = customSpineColor || DEFAULT_SPINE_SOLID;
+  const spineColor = customSpineColor || DEFAULT_SPINE_COLOR;
   const spineAccent = (item as any).spine_color_accent || (customSpineColor ? getContrastColor(customSpineColor) : '#f0f0f0');
-  const overlayBg = customSpineColor ? hexToRgba(customSpineColor, 0.65) : DEFAULT_SPINE_BG;
+  const caseColor = resolveCaseColor((item as any).case_color, (item as any).physical_format);
+  const spinePhoto = findSpinePhoto((item as any).custom_images);
+  const useSpinePhoto = shouldUseSpinePhoto((item as any).spine_display, (item as any).custom_images);
   const overlayOffsetDirection = overlayShiftX < 0 ? '-' : '+';
   const hoverOverlayStyle: React.CSSProperties = {
     width: `${HOVER_OVERLAY_WIDTH}px`,
@@ -170,7 +163,8 @@ const SortableShelfItem: React.FC<{
       onContextMenu={handleContextMenu}
       {...(isEditMode ? { ...attributes, ...listeners } : {})}
     >
-      {/* Spine (default state) — layered: poster art, frosted overlay, vertical text */}
+      {/* Spine (default state) — spine photo if available, otherwise flat sleeve
+          color with case-colored edge strips simulating the case shell edge-on */}
       <div
         role="button"
         tabIndex={0}
@@ -178,7 +172,7 @@ const SortableShelfItem: React.FC<{
         className={`h-full w-full overflow-hidden border-r border-black/10 dark:border-white/10 cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
           isHighlighted ? 'ring-2 ring-primary-400 dark:ring-primary-300 ring-inset shadow-md' : ''
         }`}
-        style={{ backgroundColor: !coverUrl ? spineColor : undefined }}
+        style={{ backgroundColor: spineColor }}
         onClick={() => onClick?.(item.id)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -188,40 +182,60 @@ const SortableShelfItem: React.FC<{
         }}
         title={`${item.name}${thickness > 1 ? ` (${thickness} units)` : ''}`}
       >
-        {/* Bottom layer: poster art (if available) */}
-        {coverUrl && (
+        {useSpinePhoto && spinePhoto ? (
           <img
-            src={coverUrl}
-            alt={item.name}
-            className="absolute inset-0 w-full h-full object-cover"
-            style={getFramedImageStyle(coverFrame, { forceCover: true })}
+            src={spinePhoto.url}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
             draggable={false}
           />
+        ) : (
+          <>
+            {/* Bottom layer: cover art, tinted by the sampled sleeve color */}
+            {coverUrl && (
+              <img
+                src={coverUrl}
+                alt=""
+                className="absolute inset-0 h-full w-full object-cover"
+                style={getFramedImageStyle(coverFrame, { forceCover: true })}
+                draggable={false}
+              />
+            )}
+            {coverUrl && (
+              <div
+                className="absolute inset-0"
+                style={{ background: hexToRgba(spineColor, SPINE_COVER_TINT_ALPHA) }}
+                data-testid="spine-tint"
+              />
+            )}
+            {/* Case shell edges, top and bottom */}
+            <div
+              className="absolute inset-x-0 top-0"
+              style={{ height: `${CASE_EDGE_HEIGHT_PX}px`, backgroundColor: caseColor }}
+              data-case-edge="top"
+            />
+            <div
+              className="absolute inset-x-0 bottom-0"
+              style={{ height: `${CASE_EDGE_HEIGHT_PX}px`, backgroundColor: caseColor }}
+              data-case-edge="bottom"
+            />
+            {/* Vertical title text, kept clear of the case edges */}
+            <div className="absolute inset-0 flex items-center justify-center">
+              <span
+                className="text-xs font-medium leading-tight select-none whitespace-nowrap overflow-hidden text-ellipsis max-h-full"
+                style={{
+                  color: spineAccent,
+                  writingMode: 'vertical-rl',
+                  transform: 'rotate(180deg)',
+                  maxWidth: '100%',
+                  padding: `${CASE_EDGE_HEIGHT_PX + 5}px 2px`,
+                }}
+              >
+                {item.name}
+              </span>
+            </div>
+          </>
         )}
-        {/* Middle layer: frosted color overlay */}
-        <div
-          className="absolute inset-0"
-          style={{
-            background: coverUrl ? overlayBg : undefined,
-            backdropFilter: coverUrl ? 'blur(2px)' : undefined,
-            WebkitBackdropFilter: coverUrl ? 'blur(2px)' : undefined,
-          }}
-        />
-        {/* Top layer: vertical title text */}
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-xs font-medium leading-tight select-none whitespace-nowrap overflow-hidden text-ellipsis max-h-full"
-            style={{
-              color: spineAccent,
-              writingMode: 'vertical-rl',
-              transform: 'rotate(180deg)',
-              maxWidth: '100%',
-              padding: '4px 2px',
-            }}
-          >
-            {item.name}
-          </span>
-        </div>
       </div>
 
       {/* Hover: Expanded poster overlay */}

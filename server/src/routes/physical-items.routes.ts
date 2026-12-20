@@ -11,6 +11,7 @@ import {
   normalizeVersionNotes,
 } from '../utils/edition-tags.util';
 import { applyItemActorFilter, applyItemDirectorFilter } from '../utils/person-filter.util';
+import { applyItemRatingFilter } from '../utils/rating-filter.util';
 import {
   extractAsinFromStoreLinks,
   normalizeAsin,
@@ -76,7 +77,7 @@ interface PhysicalItemWithMedia extends PhysicalItem {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { format, genres, decades, editions, edition, versions, version, series, director, actor, sort_by = 'created_at', sort_order = 'desc', search, media_type, archived, page = '1', limit = '24' } = req.query;
+    const { format, genres, decades, editions, edition, versions, version, series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc', search, media_type, archived, page = '1', limit = '24' } = req.query;
 
     const isAdmin = isRequestAdmin(req);
     const showArchived = isAdmin && (archived === 'true' || archived === '1');
@@ -218,6 +219,10 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (actor) {
       query = applyItemActorFilter(query, actor);
+    }
+
+    if (rating) {
+      query = applyItemRatingFilter(query, rating);
     }
 
     // Filter by series if specified (multi-select: comma-separated series IDs)
@@ -442,6 +447,10 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (actor) {
       countQuery = applyItemActorFilter(countQuery, actor);
+    }
+
+    if (rating) {
+      countQuery = applyItemRatingFilter(countQuery, rating);
     }
 
     // Filter by series in count query
@@ -1382,10 +1391,11 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
 router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { 
-      name, physical_format, edition_notes, notes, notes_public, 
+    const {
+      name, physical_format, edition_notes, notes, notes_public,
       custom_image_url, custom_images, purchase_date, cost, barcode, asin, store_links, sort_name,
       thickness_units, width_mm, height_mm, depth_mm,
+      spine_color, spine_color_accent, case_color, spine_display,
       sort_series_id, // Used for sorting preference
       media_primary_series_id, // When set, adds all media to this series and sets it as their primary
       archived, archive_reason
@@ -1394,6 +1404,17 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
     // Validate notes length (max 2000 characters)
     if (notes !== undefined && notes !== null && typeof notes === 'string' && notes.length > 2000) {
       return res.status(400).json({ error: 'Notes cannot exceed 2000 characters' });
+    }
+
+    // Validate hex colors and spine display mode
+    const isValidHexColor = (v: any) => v === null || v === '' || (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v));
+    for (const [field, value] of [['spine_color', spine_color], ['spine_color_accent', spine_color_accent], ['case_color', case_color]] as const) {
+      if (value !== undefined && !isValidHexColor(value)) {
+        return res.status(400).json({ error: `${field} must be a hex color like #1a3c5e` });
+      }
+    }
+    if (spine_display !== undefined && spine_display !== null && spine_display !== 'color' && spine_display !== 'photo') {
+      return res.status(400).json({ error: "spine_display must be 'color', 'photo', or null" });
     }
 
     // Check if physical item exists
@@ -1498,6 +1519,10 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
       if (extracted) updateData.asin = extracted;
     }
     if (thickness_units !== undefined) updateData.thickness_units = Math.max(1, parseInt(thickness_units) || 1);
+    if (spine_color !== undefined) updateData.spine_color = spine_color || null;
+    if (spine_color_accent !== undefined) updateData.spine_color_accent = spine_color_accent || null;
+    if (case_color !== undefined) updateData.case_color = case_color || null;
+    if (spine_display !== undefined) updateData.spine_display = spine_display || null;
     if (width_mm !== undefined) updateData.width_mm = width_mm || null;
     if (height_mm !== undefined) updateData.height_mm = height_mm || null;
     if (depth_mm !== undefined) updateData.depth_mm = depth_mm || null;
@@ -2230,7 +2255,7 @@ router.put('/:id/media/:mediaId/formats', authMiddleware, async (req: Request, r
 router.patch('/:id/spine-colors', authMiddleware, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { spine_color, spine_color_accent, auto_detect } = req.body;
+    const { spine_color, spine_color_accent, case_color, spine_display, auto_detect } = req.body;
 
     const existingItem = await db('physical_items').where('id', id).first();
     if (!existingItem) {
@@ -2257,6 +2282,8 @@ router.patch('/:id/spine-colors', authMiddleware, async (req: Request, res: Resp
         return res.json({
           spine_color: updated.spine_color,
           spine_color_accent: updated.spine_color_accent,
+          case_color: updated.case_color,
+          spine_display: updated.spine_display,
         });
       } else {
         return res.status(400).json({ error: 'No cover art available for color detection' });
@@ -2264,15 +2291,29 @@ router.patch('/:id/spine-colors', authMiddleware, async (req: Request, res: Resp
     }
 
     // Manual color override
+    const isValidHexColor = (v: any) => v === null || v === '' || (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v));
+    for (const [field, value] of [['spine_color', spine_color], ['spine_color_accent', spine_color_accent], ['case_color', case_color]] as const) {
+      if (value !== undefined && !isValidHexColor(value)) {
+        return res.status(400).json({ error: `${field} must be a hex color like #1a3c5e` });
+      }
+    }
+    if (spine_display !== undefined && spine_display !== null && spine_display !== 'color' && spine_display !== 'photo') {
+      return res.status(400).json({ error: "spine_display must be 'color', 'photo', or null" });
+    }
+
     const updateData: any = {};
     if (spine_color !== undefined) updateData.spine_color = spine_color || null;
     if (spine_color_accent !== undefined) updateData.spine_color_accent = spine_color_accent || null;
+    if (case_color !== undefined) updateData.case_color = case_color || null;
+    if (spine_display !== undefined) updateData.spine_display = spine_display || null;
 
     await db('physical_items').where('id', id).update(updateData);
     const updated = await db('physical_items').where('id', id).first();
     res.json({
       spine_color: updated.spine_color,
       spine_color_accent: updated.spine_color_accent,
+      case_color: updated.case_color,
+      spine_display: updated.spine_display,
     });
   } catch (error) {
     console.error('Error updating spine colors:', error);

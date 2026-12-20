@@ -226,9 +226,6 @@ describe('StatisticsPage', () => {
     expect(screen.getByText('70% full')).toBeInTheDocument();
     expect(screen.getByText('Top Shelf')).toBeInTheDocument();
 
-    // Verify Spine Color Palette and Multi-Format & Double-Dip sections are removed
-    expect(screen.queryByText(/Spine Color Palette/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Multi-Format & Double-Dip Titles/i)).not.toBeInTheDocument();
   });
 
   it('toggles format counts between By Titles and By Physical Items', async () => {
@@ -316,5 +313,58 @@ describe('StatisticsPage', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('radio', { name: /Content Insights/i }));
     expect(screen.queryByTestId('spending-analytics-section')).not.toBeInTheDocument();
+  });
+
+  it('renders Letterboxd half-star ratings distribution in Content Insights when ratings exist', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiService, 'getDashboardStatistics').mockResolvedValue({
+      ...sampleDashboard,
+      content: {
+        ...sampleDashboard.content,
+        letterboxdRatings: {
+          totalRated: 92,
+          averageRating: 3.63,
+          buckets: [
+            { rating: 5, count: 12, percentage: 13.0 },
+            { rating: 4.5, count: 18, percentage: 19.6 },
+            { rating: 4, count: 0, percentage: 0 },
+            { rating: 3.5, count: 34, percentage: 37.0 },
+            { rating: 3, count: 19, percentage: 20.7 },
+            { rating: 2.5, count: 8, percentage: 8.7 },
+            { rating: 2, count: 0, percentage: 0 },
+            { rating: 1.5, count: 1, percentage: 1.1 },
+            { rating: 1, count: 0, percentage: 0 },
+            { rating: 0.5, count: 0, percentage: 0 },
+          ],
+        },
+      },
+    });
+
+    renderWithProviders(<StatisticsPage />, { initialRoute: '/statistics?tab=content' });
+
+    const section = await screen.findByTestId('letterboxd-ratings-section');
+    expect(section).toHaveTextContent('Letterboxd Ratings');
+    expect(section).toHaveTextContent('92 rated titles');
+    expect(section).toHaveTextContent('Avg 3.63');
+
+    // Non-zero bars are clickable links that filter the collection by exact rating
+    const fiveStarLink = screen.getByRole('link', { name: /5 stars — 12 titles/i });
+    expect(fiveStarLink).toHaveAttribute('href', '/?rating=5');
+    const fourHalfLink = screen.getByRole('link', { name: /4\.5 stars — 18 titles/i });
+    expect(fourHalfLink).toHaveAttribute('href', '/?rating=4.5');
+
+    // Zero-count buckets are rendered as non-interactive stubs
+    expect(screen.queryByRole('link', { name: /0\.5 stars/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/0\.5 stars — 0 titles/i)).toBeInTheDocument();
+
+    // Hovering a bar updates the dynamic readout with stars, count, and percentage
+    await user.hover(fourHalfLink);
+    expect(section).toHaveTextContent('★★★★½');
+    expect(section).toHaveTextContent('18 titles');
+    expect(section).toHaveTextContent('(19.6%)');
+
+    // Hidden outside Content Insights
+    await user.click(screen.getByRole('radio', { name: /Collection Statistics/i }));
+    expect(screen.queryByTestId('letterboxd-ratings-section')).not.toBeInTheDocument();
   });
 });

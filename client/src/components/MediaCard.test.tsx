@@ -57,7 +57,7 @@ describe('MediaCard', () => {
 
     await user.click(screen.getByRole('button', { name: /Archive Inception Blu-ray/i }));
     const reasonInput = screen.getByLabelText(/Archive Reason/i);
-    await user.type(reasonInput, 'Given away to friend');
+    fireEvent.change(reasonInput, { target: { value: 'Given away to friend' } });
     await user.click(screen.getByRole('button', { name: /Archive Item/i }));
     expect(handleArchive).toHaveBeenCalledWith(mockItem.id, true, 'Given away to friend');
   });
@@ -88,6 +88,30 @@ describe('MediaCard', () => {
     const metadata = screen.getByText('2010 · Steelbook Edition');
     expect(metadata).toHaveAttribute('title', '2010 · Steelbook Edition');
     expect(metadata.className).toContain('line-clamp-1');
+  });
+
+  it('renders cut/version tags as a distinct badge separate from release tags', () => {
+    const itemWithCut = {
+      ...mockItem,
+      edition_notes: 'Steelbook',
+      media: [
+        {
+          id: 10,
+          title: 'Inception',
+          release_date: '2010-07-16',
+          version_notes: 'Final Cut, Theatrical',
+        },
+      ],
+    } as unknown as import('../types').PhysicalItem;
+
+    renderWithProviders(<MediaCard physicalItem={itemWithCut} />);
+    const cutBadge = screen.getByTitle('Cut / version');
+    expect(cutBadge).toHaveTextContent('Final Cut, Theatrical');
+    expect(cutBadge.className).toContain('bg-primary-100/75');
+    expect(cutBadge.parentElement).toHaveAttribute(
+      'title',
+      '2010 · Steelbook · Cut / Version: Final Cut, Theatrical'
+    );
   });
 
   it('uses two-line clamp for title when item has no series', () => {

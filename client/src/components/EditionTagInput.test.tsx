@@ -91,4 +91,29 @@ describe('EditionTagInput', () => {
     expect(screen.queryByText('Slipcover')).not.toBeInTheDocument();
     expect(onChange).toHaveBeenLastCalledWith('Steelbook');
   });
+
+  it('uses amber styling when tone is edition and renders secondary preset groups', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    render(
+      <EditionTagInput
+        tone="edition"
+        value="Steelbook"
+        onChange={onChange}
+        presetLabel="Cuts:"
+        presetTags={['Theatrical']}
+        secondaryPresetLabel="Presentation:"
+        secondaryPresetTags={['IMAX']}
+      />
+    );
+
+    const pill = screen.getByText('Steelbook').parentElement;
+    expect(pill?.className).toContain('bg-amber-100/80');
+    expect(screen.getByText('Cuts:')).toBeInTheDocument();
+    expect(screen.getByText('Presentation:')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '+ IMAX' }));
+    expect(onChange).toHaveBeenLastCalledWith('Steelbook, IMAX');
+  });
 });

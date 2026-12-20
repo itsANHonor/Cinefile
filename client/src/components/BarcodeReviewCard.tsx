@@ -13,9 +13,10 @@ import { PHYSICAL_FORMATS } from '../lib/formats';
 import { detectBarcode } from '../lib/identifiers';
 import { generatePhysicalItemName, sortTVSeasons } from '../lib/tvNaming';
 import { EditionTagInput } from './EditionTagInput';
+import { PRESET_EDITION_TAGS } from '../lib/editionTags';
 import { Button } from './ui/Button';
 
-export type ReviewMode = 'movie' | 'boxset' | 'tv';
+export type ReviewMode = 'movie' | 'boxset' | 'tv' | 'manual';
 
 export interface BarcodeReviewDraft {
   barcode: string;
@@ -45,15 +46,17 @@ export function createInitialReviewDraft(item: BarcodeLookupItemResult): Barcode
   const hasCollection = Boolean(item.collectionSuggestion && item.collectionSuggestion.parts.length > 1);
   const hasTV = item.tvMatches.length > 0 && (parsed?.mediaTypeHint === 'tv' || item.movieMatches.length === 0);
 
-  let mode: ReviewMode = 'movie';
+  const selectedMovie = item.movieMatches[0] || null;
+  const selectedTV = item.tvMatches[0] || null;
+
+  let mode: ReviewMode = 'manual';
   if (hasTV) {
     mode = 'tv';
   } else if (hasCollection) {
     mode = 'boxset';
+  } else if (selectedMovie) {
+    mode = 'movie';
   }
-
-  const selectedMovie = item.movieMatches[0] || null;
-  const selectedTV = item.tvMatches[0] || null;
 
   let selectedSeasonNumbers: number[] = [];
   if (selectedTV) {
@@ -97,7 +100,7 @@ export function createInitialReviewDraft(item: BarcodeLookupItemResult): Barcode
 
   return {
     barcode: item.barcode,
-    include: !hasOwned && (Boolean(selectedMovie) || hasCollection || Boolean(selectedTV)),
+    include: !hasOwned,
     mode,
     itemName,
     itemNameManuallyEdited: false,
@@ -155,9 +158,10 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
     draft.tvCandidates.find((t) => t.id === draft.selectedTVId) || null;
 
   const isMissingMedia =
-    (draft.mode === 'movie' && !selectedMovie) ||
-    (draft.mode === 'boxset' && draft.boxSetMovies.length === 0) ||
-    (draft.mode === 'tv' && (!selectedTV || draft.selectedSeasonNumbers.length === 0));
+    draft.mode !== 'manual' &&
+    ((draft.mode === 'movie' && !selectedMovie) ||
+      (draft.mode === 'boxset' && draft.boxSetMovies.length === 0) ||
+      (draft.mode === 'tv' && (!selectedTV || draft.selectedSeasonNumbers.length === 0)));
   const isMissingFormat = draft.formats.length === 0;
 
   const updateDraft = (patch: Partial<BarcodeReviewDraft>) => {
@@ -249,12 +253,13 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
     setSearchError(null);
     try {
       const full = await fetchFullMovieCandidate(movie.id);
-      if (draft.mode === 'movie') {
+      if (draft.mode === 'movie' || draft.mode === 'manual') {
         const nextCandidates = [
           full,
           ...draft.movieCandidates.filter((m) => m.id !== full.id),
         ];
         updateDraft({
+          mode: 'movie',
           movieCandidates: nextCandidates,
           selectedMovieId: full.id,
           itemName: draft.itemNameManuallyEdited ? draft.itemName : full.title,
@@ -443,10 +448,12 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
       ? getPosterUrl(selectedMovie?.poster_url, selectedMovie?.poster_path)
       : draft.mode === 'tv'
         ? getPosterUrl(selectedTV?.poster_url, selectedTV?.poster_path)
-        : getPosterUrl(
-            draft.boxSetMovies[0]?.poster_url || result.collectionSuggestion?.poster_url,
-            draft.boxSetMovies[0]?.poster_path
-          );
+        : draft.mode === 'boxset'
+          ? getPosterUrl(
+              draft.boxSetMovies[0]?.poster_url || result.collectionSuggestion?.poster_url,
+              draft.boxSetMovies[0]?.poster_path
+            )
+          : undefined;
 
   const statusBadge =
     result.status === 'resolved'
@@ -511,6 +518,7 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
               { id: 'movie', label: 'Movie' },
               { id: 'boxset', label: 'Box Set' },
               { id: 'tv', label: 'TV Show' },
+              { id: 'manual', label: 'Manual' },
             ] as const
           ).map((tab) => (
             <button
@@ -548,7 +556,7 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
         </div>
       ) : (
         <div className="rounded-[--radius-control] bg-surface-sunken/70 px-3 py-1.5 text-xs text-content-muted">
-          {result.error || 'No product match in UPCitemdb — search TMDb below to still link this barcode.'}
+          {result.error || 'No product match in UPCitemdb — enter a name and format below to import manually, or search TMDb to link metadata.'}
         </div>
       )}
 
@@ -810,6 +818,13 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
             </div>
           )}
 
+          {/* MODE 4: Manual / Unmatched Entry */}
+          {draft.mode === 'manual' && (
+            <div className="rounded-[--radius-control] border border-subtle bg-surface-sunken/50 px-3 py-2 text-xs text-content-muted">
+              No TMDb match required — this item will be imported with the name, format, edition notes, and barcode above. You can still search TMDb below to optionally link metadata.
+            </div>
+          )}
+
           {/* Inline TMDb Search / Re-search */}
           <div className="rounded-[--radius-control] border border-subtle/80 bg-surface-sunken/30 p-2.5 space-y-2">
             <form onSubmit={handleRunSearch} className="flex flex-wrap items-center gap-2">
@@ -835,11 +850,13 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
                 placeholder={
                   draft.mode === 'tv'
                     ? 'Search TMDb TV shows…'
-                    : draft.mode === 'boxset' && searchTab === 'collections'
-                      ? 'Search TMDb collections (e.g., Back to the Future)…'
-                      : draft.mode === 'boxset'
-                        ? 'Search TMDb to add another movie…'
-                        : 'Search TMDb to change or find match…'
+                    : draft.mode === 'manual'
+                      ? 'Search TMDb to optionally link metadata…'
+                      : draft.mode === 'boxset' && searchTab === 'collections'
+                        ? 'Search TMDb collections (e.g., Back to the Future)…'
+                        : draft.mode === 'boxset'
+                          ? 'Search TMDb to add another movie…'
+                          : 'Search TMDb to change or find match…'
                 }
                 className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs border border-subtle rounded-[--radius-control] bg-surface text-content"
               />
@@ -952,16 +969,18 @@ const BarcodeReviewCard: React.FC<BarcodeReviewCardProps> = ({
             </div>
           </div>
 
-          {/* Edition Tags */}
+          {/* Release / Edition Tags */}
           <div>
             <span className="block text-xs font-medium text-content-muted mb-1">
-              Edition Notes
+              Release / Edition
             </span>
             <EditionTagInput
+              tone="edition"
               value={draft.editionNotes}
               onChange={(value) => updateDraft({ editionNotes: value })}
               availableTags={availableEditions}
-              placeholder="e.g., Criterion Collection, Steelbook, Director's Cut…"
+              presetTags={PRESET_EDITION_TAGS}
+              placeholder="e.g., Criterion, Steelbook, Special Edition…"
             />
           </div>
 

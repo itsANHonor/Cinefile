@@ -173,6 +173,13 @@ function getContrastColor(bgHex: string): string {
 }
 
 /**
+ * Whether real image-based extraction is available in this environment.
+ */
+export async function isColorExtractionAvailable(): Promise<boolean> {
+  return (await getSharp()) !== null;
+}
+
+/**
  * Extract dominant and accent colors from an image URL.
  * Falls back to deterministic hash colors if sharp is unavailable or extraction fails.
  */

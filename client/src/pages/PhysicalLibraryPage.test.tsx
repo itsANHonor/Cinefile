@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../test/utils';
 import PhysicalLibraryPage, { libraryCollisionDetection } from './PhysicalLibraryPage';
@@ -42,6 +42,7 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
     vi.spyOn(apiService, 'verifyAuth').mockResolvedValue(true);
     vi.spyOn(apiService, 'getLibrary').mockResolvedValue(sampleLibrary);
     vi.spyOn(apiService, 'getUnassignedItems').mockResolvedValue([]);
+    vi.spyOn(apiService, 'getSeries').mockResolvedValue([]);
   });
 
   it('switches between Single Shelf and Bulk Add modes, omits preset chips, and allows freely typing count and width', async () => {
@@ -75,18 +76,18 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
 
     // Clear and freely type count of 2, then increment to 3
     const countInput = screen.getByLabelText(/Number of Shelves/i);
-    await user.clear(countInput);
+    fireEvent.change(countInput, { target: { value: '' } });
     expect(countInput).toHaveValue('');
-    await user.type(countInput, '2');
+    fireEvent.change(countInput, { target: { value: '2' } });
     expect(countInput).toHaveValue('2');
     await user.click(screen.getByRole('button', { name: /Increase shelf count/i }));
     expect(countInput).toHaveValue('3');
 
     // Clear and freely type width of 30 cases
     const widthInput = screen.getByLabelText(/^Shelf Width$/i);
-    await user.clear(widthInput);
+    fireEvent.change(widthInput, { target: { value: '' } });
     expect(widthInput).toHaveValue('');
-    await user.type(widthInput, '30');
+    fireEvent.change(widthInput, { target: { value: '30' } });
     expect(widthInput).toHaveValue('30');
 
     expect(screen.getByText(/90 total units/i)).toBeInTheDocument();
@@ -112,13 +113,11 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
 
     // Enter 4 shelves with 30 inches manual width (30 * 25.4 = 762mm -> 50 Blu-ray cases each)
     const countInput = screen.getByLabelText(/Number of Shelves/i);
-    await user.clear(countInput);
-    await user.type(countInput, '4');
+    fireEvent.change(countInput, { target: { value: '4' } });
 
     await user.click(screen.getByRole('radio', { name: /^Inches$/i }));
     const widthInput = screen.getByLabelText(/^Shelf Width$/i);
-    await user.clear(widthInput);
-    await user.type(widthInput, '30');
+    fireEvent.change(widthInput, { target: { value: '30' } });
 
     expect(screen.getByText(/Fits 50 cases/i)).toBeInTheDocument();
     expect(screen.getByText(/200 total units \(3048mm\)/i)).toBeInTheDocument();
@@ -138,13 +137,11 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
     await user.click(screen.getByRole('radio', { name: /Bulk Add/i }));
 
     const countInputCm = screen.getByLabelText(/Number of Shelves/i);
-    await user.clear(countInputCm);
-    await user.type(countInputCm, '2');
+    fireEvent.change(countInputCm, { target: { value: '2' } });
 
     await user.click(screen.getByRole('radio', { name: /^cm$/i }));
     const widthInputCm = screen.getByLabelText(/^Shelf Width$/i);
-    await user.clear(widthInputCm);
-    await user.type(widthInputCm, '76.5');
+    fireEvent.change(widthInputCm, { target: { value: '76.5' } });
 
     expect(screen.getByText(/Fits 51 cases/i)).toBeInTheDocument();
     expect(screen.getByText(/102 total units \(1530mm\)/i)).toBeInTheDocument();
@@ -427,7 +424,7 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
     expect(collisions[0].id).toBe('unassigned-droppable');
   });
 
-  it('prefers custom_image_url (package photo) over cover_art_url (TMDB poster) on shelf spines, hover overlays, and unassigned items', async () => {
+  it('prefers custom_image_url (package photo) over cover_art_url (TMDB poster) on tinted spines, hover overlays, and unassigned items', async () => {
     const user = userEvent.setup();
 
     const placedPackageItem = {
@@ -486,24 +483,30 @@ describe('PhysicalLibraryPage Add Shelf / Bulk Add', () => {
     });
     await user.hover(placedSpine);
 
-    // Both the spine background image and the expanded hover image should use the package photo
-    const placedImgs = screen.getAllByAltText('Lawrence of Arabia Steelbook') as HTMLImageElement[];
-    expect(placedImgs.length).toBeGreaterThanOrEqual(2);
-    for (const img of placedImgs) {
-      expect(img.getAttribute('src')).toBe('/uploads/lawrence-package.jpg');
-    }
+    // Both the tinted spine art and the expanded hover overlay use the package photo
+    const placedSpineImg = placedSpine.querySelector('img') as HTMLImageElement;
+    expect(placedSpineImg).not.toBeNull();
+    expect(placedSpineImg.getAttribute('src')).toBe('/uploads/lawrence-package.jpg');
+    const placedOverlay = (placedSpine.parentElement as HTMLElement).querySelector('.pointer-events-none') as HTMLElement;
+    expect(placedOverlay).not.toBeNull();
+    const placedHoverImg = placedOverlay.querySelector('img[alt="Lawrence of Arabia Steelbook"]') as HTMLImageElement;
+    expect(placedHoverImg).not.toBeNull();
+    expect(placedHoverImg.getAttribute('src')).toBe('/uploads/lawrence-package.jpg');
 
-    // Open Unassigned Items and verify its spine and hover overlay also use custom_image_url
+    // Open Unassigned Items and verify the same: flat spine, package photo in hover overlay
     await user.click(screen.getByRole('button', { name: /Unassigned Items/i }));
     const unassignedSpine = await screen.findByRole('button', {
       name: /Open details for Seven Samurai Criterion Box/i,
     });
     await user.hover(unassignedSpine);
 
-    const unassignedImgs = screen.getAllByAltText('Seven Samurai Criterion Box') as HTMLImageElement[];
-    expect(unassignedImgs.length).toBeGreaterThanOrEqual(2);
-    for (const img of unassignedImgs) {
-      expect(img.getAttribute('src')).toBe('/uploads/seven-samurai-package.jpg');
-    }
+    const unassignedSpineImg = unassignedSpine.querySelector('img') as HTMLImageElement;
+    expect(unassignedSpineImg).not.toBeNull();
+    expect(unassignedSpineImg.getAttribute('src')).toBe('/uploads/seven-samurai-package.jpg');
+    const unassignedOverlay = (unassignedSpine.parentElement as HTMLElement).querySelector('.pointer-events-none') as HTMLElement;
+    expect(unassignedOverlay).not.toBeNull();
+    const unassignedHoverImg = unassignedOverlay.querySelector('img[alt="Seven Samurai Criterion Box"]') as HTMLImageElement;
+    expect(unassignedHoverImg).not.toBeNull();
+    expect(unassignedHoverImg.getAttribute('src')).toBe('/uploads/seven-samurai-package.jpg');
   });
 });

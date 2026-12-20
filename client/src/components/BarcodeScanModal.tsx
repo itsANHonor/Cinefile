@@ -14,7 +14,7 @@ import { useFacets, resetFacetsCache } from '../hooks/useFacets';
 import { detectBarcode } from '../lib/identifiers';
 import { PHYSICAL_FORMATS } from '../lib/formats';
 import { decodeBarcodesFromFile, parseManualBarcodeInput } from '../lib/barcodeDecoder';
-import BarcodeCameraScanner from './BarcodeCameraScanner';
+import BarcodeCameraScanner, { unlockBarcodeAudio } from './BarcodeCameraScanner';
 import BarcodeReviewCard, {
   BarcodeReviewDraft,
   createInitialReviewDraft,
@@ -24,6 +24,18 @@ import { SegmentedControl } from './ui/SegmentedControl';
 import { Spinner } from './ui/Spinner';
 import { lockBodyScroll } from './ui/Sheet';
 
+export type BarcodeScanStage = 'capture' | 'lookup' | 'review' | 'results';
+
+export interface BarcodeScanPanelProps {
+  isActive?: boolean;
+  onClose: () => void;
+  onSuccess: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  onStageChange?: (stage: BarcodeScanStage) => void;
+  onQuotaChange?: (quota: BarcodeQuotaStatus | null) => void;
+  showQuotaInline?: boolean;
+}
+
 export interface BarcodeScanModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -31,7 +43,6 @@ export interface BarcodeScanModalProps {
 }
 
 type InputTab = 'photos' | 'camera' | 'manual';
-type ModalStage = 'capture' | 'lookup' | 'review' | 'results';
 
 interface QueuedBarcode {
   code: string;
@@ -49,6 +60,9 @@ interface UnreadablePhoto {
 function isDraftImportable(draft: BarcodeReviewDraft): boolean {
   if (!draft.include) return false;
   if (!draft.itemName.trim() || draft.formats.length === 0) return false;
+  if (draft.mode === 'manual') {
+    return true;
+  }
   if (draft.mode === 'movie') {
     return draft.movieCandidates.some((m) => m.id === draft.selectedMovieId);
   }
@@ -67,7 +81,12 @@ function draftToBulkDto(draft: BarcodeReviewDraft): BulkPhysicalItemDto | null {
 
   let media: BulkMediaItemDto | BulkMediaItemDto[];
 
-  if (draft.mode === 'movie') {
+  if (draft.mode === 'manual') {
+    media = {
+      title: draft.itemName.trim(),
+      media_type: 'movie',
+    };
+  } else if (draft.mode === 'movie') {
     const movie = draft.movieCandidates.find((m) => m.id === draft.selectedMovieId);
     if (!movie) return null;
     media = {
@@ -142,16 +161,20 @@ function draftToBulkDto(draft: BarcodeReviewDraft): BulkPhysicalItemDto | null {
   };
 }
 
-const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
-  isOpen,
+export const BarcodeScanPanel: React.FC<BarcodeScanPanelProps> = ({
+  isActive = true,
   onClose,
   onSuccess,
+  onBusyChange,
+  onStageChange,
+  onQuotaChange,
+  showQuotaInline = true,
 }) => {
   const { toast } = useToast();
   const { facets } = useFacets();
   const availableEditions = useMemo(() => facets?.editions ?? [], [facets]);
 
-  const [stage, setStage] = useState<ModalStage>('capture');
+  const [stage, setStage] = useState<BarcodeScanStage>('capture');
   const [inputTab, setInputTab] = useState<InputTab>('photos');
 
   // Capture stage state
@@ -176,32 +199,28 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [importResults, setImportResults] = useState<BulkCreatePhysicalItemsResponse | null>(null);
 
-  // Lock body scroll & handle Escape
   useEffect(() => {
-    if (!isOpen) return;
-    const unlock = lockBodyScroll(true);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImporting) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      unlock();
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [isOpen, isImporting, onClose]);
+    onBusyChange?.(isImporting);
+  }, [isImporting, onBusyChange]);
 
-  // Fetch quota status on open
   useEffect(() => {
-    if (!isOpen) return;
+    onStageChange?.(stage);
+  }, [stage, onStageChange]);
+
+  useEffect(() => {
+    onQuotaChange?.(quota);
+  }, [quota, onQuotaChange]);
+
+  // Fetch quota status on activate
+  useEffect(() => {
+    if (!isActive) return;
     apiService
       .getBarcodeQuota()
       .then((q) => setQuota(q))
       .catch(() => {
         // Non-fatal
       });
-  }, [isOpen]);
+  }, [isActive]);
 
   // Clean up preview Object URLs and polling timer on unmount / close
   const revokeUnreadableUrls = useCallback(() => {
@@ -335,7 +354,7 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
 
   // Clipboard paste support on Photos tab
   useEffect(() => {
-    if (!isOpen || stage !== 'capture' || inputTab !== 'photos') return;
+    if (!isActive || stage !== 'capture' || inputTab !== 'photos') return;
     const handlePaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -353,7 +372,7 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [isOpen, stage, inputTab, processPhotoFiles]);
+  }, [isActive, stage, inputTab, processPhotoFiles]);
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
@@ -540,7 +559,7 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
   const handleImport = async () => {
     if (importableDtos.length === 0) {
       toast({
-        message: 'Select at least one matched item with a physical format to import.',
+        message: 'Select at least one item with a name and physical format to import.',
         type: 'warning',
       });
       return;
@@ -596,8 +615,6 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
     onClose();
   };
 
-  if (!isOpen) return null;
-
   const progressPct =
     activeJob && activeJob.total > 0
       ? Math.round((activeJob.completed / activeJob.total) * 100)
@@ -608,75 +625,14 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
   const unmatchedCount = reviewItems.length - resolvedCount;
   const ownedCount = reviewItems.filter((i) => i.ownedItems.length > 0).length;
 
-  const modalContent = (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleRequestClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="barcode-scan-modal-title"
-        className="w-full max-w-4xl max-h-[92dvh] flex flex-col rounded-[--radius-card] border border-subtle bg-surface-raised shadow-[--shadow-card] overflow-hidden"
-      >
-        {/* Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-subtle bg-surface">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 items-center justify-center rounded-[--radius-control] bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 flex-shrink-0">
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M3 5v14M7 5v14M11 5v14M15 5v14M17 5v14M21 5v14"
-                />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <h2 id="barcode-scan-modal-title" className="text-lg font-semibold text-content truncate">
-                Scan Barcodes
-              </h2>
-              <p className="text-xs text-content-muted">
-                Upload 1 or many barcode photos, scan live with a camera, or enter UPC/EAN codes.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {quota && (
-              <span
-                className="hidden sm:inline-flex items-center rounded-full border border-subtle bg-surface-sunken px-2.5 py-1 text-[11px] font-medium text-content-muted"
-                title={`UPCitemdb ${quota.tier === 'paid' ? 'Paid' : 'Free'} tier (${quota.batchSize} barcodes per API request)`}
-              >
-                {quota.remaining !== null && quota.limit !== null
-                  ? `${quota.remaining}/${quota.limit} daily API lookups left`
-                  : quota.tier === 'paid'
-                    ? 'UPCitemdb Paid'
-                    : 'UPCitemdb Free (up to 200/day)'}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={handleRequestClose}
-              aria-label="Close barcode scanner"
-              disabled={isImporting}
-              className="rounded-[--radius-control] p-1.5 text-content-muted hover:bg-surface-sunken hover:text-content transition-colors"
-            >
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* STAGE 1: CAPTURE */}
           {stage === 'capture' && (
             <>
-              <div className="flex justify-center">
+              <div className="flex flex-wrap items-center justify-center gap-3">
                 <SegmentedControl
                   name="Barcode input method"
                   options={[
@@ -685,8 +641,26 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
                     { value: 'manual', label: 'Manual / USB Scanner' },
                   ]}
                   value={inputTab}
-                  onChange={(v) => setInputTab(v as InputTab)}
+                  onChange={(v) => {
+                    const next = v as InputTab;
+                    if (next === 'camera') {
+                      unlockBarcodeAudio();
+                    }
+                    setInputTab(next);
+                  }}
                 />
+                {showQuotaInline && quota && (
+                  <span
+                    className="inline-flex items-center rounded-full border border-subtle bg-surface-sunken px-2.5 py-1 text-[11px] font-medium text-content-muted"
+                    title={`UPCitemdb ${quota.tier === 'paid' ? 'Paid' : 'Free'} tier (${quota.batchSize} barcodes per API request)`}
+                  >
+                    {quota.remaining !== null && quota.limit !== null
+                      ? `${quota.remaining}/${quota.limit} daily API lookups left`
+                      : quota.tier === 'paid'
+                        ? 'UPCitemdb Paid'
+                        : 'UPCitemdb Free (up to 200/day)'}
+                  </span>
+                )}
               </div>
 
               {/* Tab 1: Photos */}
@@ -1033,7 +1007,7 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
                     {unmatchedCount}
                   </div>
                   <div className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                    Needs Manual Match
+                    Manual / Unmatched
                   </div>
                 </div>
                 <div className="rounded-[--radius-control] bg-blue-50 dark:bg-blue-900/20 p-3">
@@ -1146,8 +1120,8 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
           )}
         </div>
 
-        {/* Modal Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-t border-subtle bg-surface">
+        {/* Footer */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-6 py-3.5 border-t border-subtle bg-surface">
           {stage === 'capture' && (
             <>
               <span className="text-xs text-content-muted">
@@ -1214,6 +1188,108 @@ const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
             </>
           )}
         </div>
+    </div>
+  );
+};
+
+const BarcodeScanModal: React.FC<BarcodeScanModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+}) => {
+  const [isBusy, setIsBusy] = useState(false);
+  const [quota, setQuota] = useState<BarcodeQuotaStatus | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unlock = lockBodyScroll(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isBusy) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unlock();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, isBusy, onClose]);
+
+  if (!isOpen) return null;
+
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isBusy) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="barcode-scan-modal-title"
+        className="w-full max-w-4xl max-h-[92dvh] flex flex-col rounded-[--radius-card] border border-subtle bg-surface-raised shadow-[--shadow-card] overflow-hidden"
+      >
+        {/* Modal Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-subtle bg-surface">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 items-center justify-center rounded-[--radius-control] bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 flex-shrink-0">
+              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M3 5v14M7 5v14M11 5v14M15 5v14M17 5v14M21 5v14"
+                />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <h2 id="barcode-scan-modal-title" className="text-lg font-semibold text-content truncate">
+                Scan Barcodes
+              </h2>
+              <p className="text-xs text-content-muted">
+                Upload 1 or many barcode photos, scan live with a camera, or enter UPC/EAN codes.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {quota && (
+              <span
+                className="hidden sm:inline-flex items-center rounded-full border border-subtle bg-surface-sunken px-2.5 py-1 text-[11px] font-medium text-content-muted"
+                title={`UPCitemdb ${quota.tier === 'paid' ? 'Paid' : 'Free'} tier (${quota.batchSize} barcodes per API request)`}
+              >
+                {quota.remaining !== null && quota.limit !== null
+                  ? `${quota.remaining}/${quota.limit} daily API lookups left`
+                  : quota.tier === 'paid'
+                    ? 'UPCitemdb Paid'
+                    : 'UPCitemdb Free (up to 200/day)'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (!isBusy) onClose();
+              }}
+              aria-label="Close barcode scanner"
+              disabled={isBusy}
+              className="rounded-[--radius-control] p-1.5 text-content-muted hover:bg-surface-sunken hover:text-content transition-colors"
+            >
+              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <BarcodeScanPanel
+          isActive={isOpen}
+          onClose={onClose}
+          onSuccess={onSuccess}
+          onBusyChange={setIsBusy}
+          onQuotaChange={setQuota}
+          showQuotaInline={false}
+        />
       </div>
     </div>
   );

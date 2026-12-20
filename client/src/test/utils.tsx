@@ -16,7 +16,10 @@ interface AllProvidersProps {
 
 export function AllProviders({ children, initialRoute = '/' }: AllProvidersProps) {
   return (
-    <MemoryRouter initialEntries={[initialRoute]}>
+    <MemoryRouter
+      initialEntries={[initialRoute]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    >
       <ThemeProvider>
         <DisplayPreferencesProvider>
           <ServerModeProvider>

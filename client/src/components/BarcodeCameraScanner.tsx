@@ -10,25 +10,80 @@ export interface BarcodeCameraScannerProps {
 const SCAN_INTERVAL_MS = 280;
 const DUPLICATE_COOLDOWN_MS = 2500;
 
+let sharedAudioCtx: AudioContext | null = null;
+let audioUnlocked = false;
+
+function getOrCreateAudioContext(): AudioContext | null {
+  try {
+    if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+      return sharedAudioCtx;
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    sharedAudioCtx = new AudioCtx();
+    audioUnlocked = false;
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Create/resume the shared AudioContext inside a user gesture so mobile browsers
+ * (notably Firefox for Android) permit subsequent async scanner beeps.
+ */
+export function unlockBarcodeAudio(): void {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    if (!audioUnlocked) {
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      audioUnlocked = true;
+    }
+  } catch {
+    // Audio playback may be unavailable in restricted environments
+  }
+}
+
+function scheduleBeepTone(ctx: AudioContext): void {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const now = ctx.currentTime;
+  osc.type = 'sine';
+  osc.frequency.value = 1046.5; // C6 crisp scanner chime
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.1, now + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
+  osc.start(now);
+  osc.stop(now + 0.12);
+}
+
 function playBeep(): void {
   try {
-    const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = 1046.5; // C6 crisp scanner chime
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.12);
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 200);
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume()
+        .then(() => scheduleBeepTone(ctx))
+        .catch(() => {});
+      return;
+    }
+    scheduleBeepTone(ctx);
   } catch {
     // Audio playback may be blocked until user gesture
   }
@@ -239,7 +294,14 @@ const BarcodeCameraScanner: React.FC<BarcodeCameraScannerProps> = ({
   }
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      onPointerDown={() => {
+        if (soundEnabledRef.current) {
+          unlockBarcodeAudio();
+        }
+      }}
+    >
       <div className="relative overflow-hidden rounded-[--radius-card] border border-subtle bg-black aspect-video max-h-80 w-full flex items-center justify-center">
         <video
           ref={videoRef}
@@ -313,7 +375,14 @@ const BarcodeCameraScanner: React.FC<BarcodeCameraScannerProps> = ({
 
         <button
           type="button"
-          onClick={() => setSoundEnabled((v) => !v)}
+          onClick={() => {
+            const next = !soundEnabled;
+            setSoundEnabled(next);
+            if (next) {
+              unlockBarcodeAudio();
+              playBeep();
+            }
+          }}
           className="inline-flex items-center gap-1.5 rounded-[--radius-control] border border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-content-muted hover:text-content"
         >
           {soundEnabled ? 'Beep: On' : 'Beep: Off'}

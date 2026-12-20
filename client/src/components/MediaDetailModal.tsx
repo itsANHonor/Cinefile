@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useState, useEffect, useCallback } from 'react';
 import { PhysicalItem, CustomImage, STANDARD_UNIT_MM } from '../types';
-import { lockBodyScroll } from './ui/Sheet';
 import { Button } from './ui/Button';
 import { VisuallyHidden } from './ui/VisuallyHidden';
+import { ModalShell } from './ui/ModalShell';
 import { formatBadgeClasses } from '../lib/formats';
 import { parseEditionTags } from '../lib/editionTags';
 import { getDistinctOriginalTitle } from '../lib/titles';
@@ -26,15 +25,6 @@ interface MediaDetailModalProps {
   backLabel?: string;
   onBack?: () => void;
 }
-
-const focusableSelector = [
-  'button:not([disabled])',
-  '[href]',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
 const formatColor = (format: string) =>
   formatBadgeClasses[format] || 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
@@ -71,9 +61,6 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
   const [showCustomArt, setShowCustomArt] = useState(true);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const previouslyFocused = useRef<Element | null>(null);
-
   useEffect(() => {
     const initialIndex =
       initialMediaId != null && physicalItem?.media
@@ -84,81 +71,27 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     setShowCustomArt(true);
   }, [physicalItem?.id, initialMediaId, isOpen]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    previouslyFocused.current = document.activeElement;
-    const timer = requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      const focusable = panel.querySelectorAll<HTMLElement>(focusableSelector);
-      focusable[0]?.focus();
-    });
-    const restore = lockBodyScroll(true);
-    return () => {
-      cancelAnimationFrame(timer);
-      restore();
-      if (previouslyFocused.current instanceof HTMLElement) {
-        previouslyFocused.current.focus();
-      }
-    };
-  }, [isOpen]);
-
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (physicalItem) {
-        const photos = getPackagePhotos(physicalItem);
-        if (showCustomArt && photos.length > 1) {
-          if (event.key === 'ArrowLeft') {
-            setActivePhotoIndex((prev) => (prev - 1 + photos.length) % photos.length);
-            return;
-          }
-          if (event.key === 'ArrowRight') {
-            setActivePhotoIndex((prev) => (prev + 1) % photos.length);
-            return;
-          }
-        } else if (physicalItem.media.length > 1) {
-          if (event.key === 'ArrowLeft') {
-            setActiveMediaIndex(
-              (prev) => (prev - 1 + physicalItem.media.length) % physicalItem.media.length
-            );
-            return;
-          }
-          if (event.key === 'ArrowRight') {
-            setActiveMediaIndex((prev) => (prev + 1) % physicalItem.media.length);
-            return;
-          }
+      if (!physicalItem) return;
+      const photos = getPackagePhotos(physicalItem);
+      if (showCustomArt && photos.length > 1) {
+        if (event.key === 'ArrowLeft') {
+          setActivePhotoIndex((prev) => (prev - 1 + photos.length) % photos.length);
+        } else if (event.key === 'ArrowRight') {
+          setActivePhotoIndex((prev) => (prev + 1) % photos.length);
+        }
+      } else if (physicalItem.media.length > 1) {
+        if (event.key === 'ArrowLeft') {
+          setActiveMediaIndex(
+            (prev) => (prev - 1 + physicalItem.media.length) % physicalItem.media.length
+          );
+        } else if (event.key === 'ArrowRight') {
+          setActiveMediaIndex((prev) => (prev + 1) % physicalItem.media.length);
         }
       }
-      if (event.key !== 'Tab') return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector));
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
     },
-    [onClose, physicalItem, showCustomArt]
-  );
-
-  const handleBackdropClick = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      if (event.target === event.currentTarget) {
-        onClose();
-      }
-    },
-    [onClose]
+    [physicalItem, showCustomArt]
   );
 
   if (!isOpen || !physicalItem) return null;
@@ -229,21 +162,14 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     setActivePhotoIndex((prev) => (prev + 1) % packagePhotos.length);
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6 backdrop-blur-md"
-      onClick={handleBackdropClick}
-      role="presentation"
-      aria-hidden="false"
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="sheet-title"
+      onKeyDown={handleKeyDown}
+      panelClassName="grid max-h-[88dvh] w-full max-w-6xl overflow-hidden rounded-2xl bg-surface-raised shadow-2xl ring-1 ring-white/10 outline-none lg:grid-cols-[48%_52%]"
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="sheet-title"
-        onKeyDown={handleKeyDown}
-        className="grid max-h-[88dvh] w-full max-w-6xl overflow-hidden rounded-2xl bg-surface-raised shadow-2xl ring-1 ring-white/10 outline-none lg:grid-cols-[48%_52%]"
-      >
         {/* Left Stage: Ambient Poster Showcase */}
         <div
           className={`relative flex min-h-[340px] flex-col items-center justify-center overflow-hidden bg-neutral-950 p-6 sm:p-10 lg:min-h-[620px] ${
@@ -551,7 +477,14 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                           <span className="max-w-[180px] truncate">{movie.title}</span>
                           {yr && <span className="opacity-75">({yr})</span>}
                           {movie.version_notes && (
-                            <span className="max-w-[140px] truncate rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            <span
+                              title="Cut / version on this entry"
+                              className={`max-w-[140px] truncate rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isActive
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-primary-100/80 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200'
+                              }`}
+                            >
                               {movie.version_notes}
                             </span>
                           )}
@@ -576,7 +509,8 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                       {parseEditionTags(activeMovie.version_notes).map((tag) => (
                         <span
                           key={tag}
-                          className="rounded-md bg-amber-100/80 px-2 py-0.5 text-sm font-semibold text-amber-900 dark:bg-amber-900/30 dark:text-amber-200"
+                          title="Cut / version on this entry"
+                          className="rounded-md bg-primary-100/80 px-2 py-0.5 text-sm font-semibold text-primary-800 dark:bg-primary-900/35 dark:text-primary-200"
                         >
                           {tag}
                         </span>
@@ -733,7 +667,7 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 {editionTags.length > 0 && (
                   <div>
                     <h3 className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-content-muted">
-                      Edition
+                      Release / Edition
                     </h3>
                     <div className="flex flex-wrap gap-1.5">
                       {editionTags.map((tag) => (
@@ -964,9 +898,7 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
             </div>
           </section>
         </div>
-      </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 };
 
