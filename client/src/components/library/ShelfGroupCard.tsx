@@ -5,10 +5,16 @@ import { CSS } from '@dnd-kit/utilities';
 import { ShelfGroup, Shelf } from '../../types';
 import ShelfView from './ShelfView';
 import { IconButton } from '../ui/IconButton';
+import type { ShelfFacingMode, ShelfScaleMode } from '../library3d/Shelf3DStrip';
+
+const LazyShelf3DStrip = React.lazy(() => import('../library3d/Shelf3DStrip'));
 
 interface ShelfGroupCardProps {
   group: ShelfGroup;
   isEditMode: boolean;
+  viewMode?: '2d' | '3d';
+  shelfFacing?: ShelfFacingMode;
+  shelfScale?: ShelfScaleMode;
   matchingItemIds?: Set<number> | null;
   onEditGroup?: (group: ShelfGroup) => void;
   onDeleteGroup?: (group: ShelfGroup) => void;
@@ -17,6 +23,7 @@ interface ShelfGroupCardProps {
   onDeleteShelf?: (shelf: Shelf) => void;
   onRemovePlacement?: (placementId: number) => void;
   onItemClick?: (physicalItemId: number) => void;
+  onInspect3DPlacement?: (shelf: Shelf, placementIndex: number) => void;
   onSpineColorEdit?: (physicalItemId: number) => void;
   onTogglePin?: (placementId: number, isPinned: boolean) => void;
   onOpenPhotos?: () => void;
@@ -37,6 +44,9 @@ const GripIcon: React.FC<{ className?: string }> = ({ className }) => (
 const ShelfGroupCard: React.FC<ShelfGroupCardProps> = ({
   group,
   isEditMode,
+  viewMode = '2d',
+  shelfFacing = 'spines',
+  shelfScale = 'standard',
   matchingItemIds,
   onEditGroup,
   onDeleteGroup,
@@ -45,6 +55,7 @@ const ShelfGroupCard: React.FC<ShelfGroupCardProps> = ({
   onDeleteShelf,
   onRemovePlacement,
   onItemClick,
+  onInspect3DPlacement,
   onSpineColorEdit,
   onTogglePin,
   onOpenPhotos,
@@ -238,20 +249,37 @@ const ShelfGroupCard: React.FC<ShelfGroupCardProps> = ({
             </div>
           ) : (
             <SortableContext items={shelfSortableIds} strategy={verticalListSortingStrategy}>
-              {group.shelves.map((shelf) => (
-                <ShelfView
-                  key={shelf.id}
-                  shelf={shelf}
-                  isEditMode={isEditMode}
-                  matchingItemIds={matchingItemIds}
-                  onEditShelf={onEditShelf}
-                  onDeleteShelf={onDeleteShelf}
-                  onRemovePlacement={onRemovePlacement}
-                  onItemClick={onItemClick}
-                  onSpineColorEdit={onSpineColorEdit}
-                  onTogglePin={onTogglePin}
-                />
-              ))}
+              {group.shelves.map((shelf) =>
+                viewMode === '3d' ? (
+                  <React.Suspense
+                    key={shelf.id}
+                    fallback={
+                      <div className="h-[210px] rounded-lg border border-subtle bg-surface-sunken animate-pulse" />
+                    }
+                  >
+                    <LazyShelf3DStrip
+                      shelf={shelf}
+                      facing={shelfFacing}
+                      scale={shelfScale}
+                      matchingItemIds={matchingItemIds}
+                      onSelectPlacement={(idx) => onInspect3DPlacement?.(shelf, idx)}
+                    />
+                  </React.Suspense>
+                ) : (
+                  <ShelfView
+                    key={shelf.id}
+                    shelf={shelf}
+                    isEditMode={isEditMode}
+                    matchingItemIds={matchingItemIds}
+                    onEditShelf={onEditShelf}
+                    onDeleteShelf={onDeleteShelf}
+                    onRemovePlacement={onRemovePlacement}
+                    onItemClick={onItemClick}
+                    onSpineColorEdit={onSpineColorEdit}
+                    onTogglePin={onTogglePin}
+                  />
+                )
+              )}
             </SortableContext>
           )}
         </div>

@@ -18,7 +18,7 @@ import {
 } from '../utils/person-filter.util';
 import { applyItemRatingFilter, applyMediaRatingFilter } from '../utils/rating-filter.util';
 import { normalizeCost } from '../utils/identifiers.util';
-import { STANDARD_UNIT_MM } from '../constants';
+import { CASE_PRESETS, CaseType, resolveItemDimensionsMm } from '../utils/case-presets.util';
 
 const router = Router();
 
@@ -810,12 +810,54 @@ router.get('/facets', async (req: Request, res: Response) => {
       }))
       .sort((a, b) => b.rating - a.rating);
 
+    // Case type & slipcover facets (effective case types across all non-archived items)
+    const caseFacetRows = await db('physical_items')
+      .where(function() {
+        this.where('physical_items.archived', 0).orWhereNull('physical_items.archived');
+      })
+      .select(
+        'physical_format',
+        'edition_notes',
+        'thickness_units',
+        'width_mm',
+        'height_mm',
+        'depth_mm',
+        'case_type',
+        'has_slipcover',
+        'custom_images',
+        'custom_image_url'
+      );
+
+    const caseTypeCounts = new Map<CaseType, number>();
+    let slipcoverCount = 0;
+    let unconfirmedCaseTypeCount = 0;
+    for (const row of caseFacetRows) {
+      const resolved = resolveItemDimensionsMm(row);
+      caseTypeCounts.set(
+        resolved.effectiveCaseType,
+        (caseTypeCounts.get(resolved.effectiveCaseType) || 0) + 1
+      );
+      if (resolved.effectiveHasSlipcover) slipcoverCount += 1;
+      if (!resolved.caseTypeConfirmed) unconfirmedCaseTypeCount += 1;
+    }
+
+    const caseTypes = Array.from(caseTypeCounts.entries())
+      .map(([caseType, count]) => ({
+        caseType,
+        label: CASE_PRESETS[caseType].shortLabel,
+        count,
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
     res.json({
       genres,
       decades,
       formats,
       editions,
       versions,
+      caseTypes,
+      slipcoverCount,
+      unconfirmedCaseTypeCount,
       series,
       ratings,
     });
@@ -994,6 +1036,12 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         'primary_series_id',
         'thickness_units',
         'width_mm',
+        'height_mm',
+        'depth_mm',
+        'case_type',
+        'has_slipcover',
+        'custom_images',
+        'custom_image_url',
         'spine_color',
         'created_at'
       );
@@ -1534,11 +1582,19 @@ router.get('/dashboard', async (req: Request, res: Response) => {
     const spineColorCounts = new Map<string, number>();
     let itemsWithSpineColor = 0;
 
+    const caseTypeStatsMap = new Map<CaseType, { count: number; confirmed: number }>();
+    let slipcoverTotal = 0;
+
     for (const item of physicalItems) {
       const units = Number(item.thickness_units) || 1;
       totalThicknessUnits += units;
-      const widthMm = item.width_mm ? Number(item.width_mm) : units * STANDARD_UNIT_MM;
-      totalLinearMm += widthMm;
+      const resolved = resolveItemDimensionsMm(item);
+      totalLinearMm += resolved.widthMm;
+      const ctEntry = caseTypeStatsMap.get(resolved.effectiveCaseType) || { count: 0, confirmed: 0 };
+      ctEntry.count += 1;
+      if (resolved.caseTypeConfirmed) ctEntry.confirmed += 1;
+      caseTypeStatsMap.set(resolved.effectiveCaseType, ctEntry);
+      if (resolved.effectiveHasSlipcover) slipcoverTotal += 1;
 
       if (item.spine_color && typeof item.spine_color === 'string' && item.spine_color.trim()) {
         const color = item.spine_color.trim().toLowerCase();
@@ -1813,6 +1869,15 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         shelves: shelfBreakdown,
         spinePalette,
         doubleDips,
+        caseTypes: Array.from(caseTypeStatsMap.entries())
+          .map(([caseType, data]) => ({
+            caseType,
+            label: CASE_PRESETS[caseType].shortLabel,
+            itemCount: data.count,
+            confirmedCount: data.confirmed,
+          }))
+          .sort((a, b) => b.itemCount - a.itemCount),
+        slipcoverCount: slipcoverTotal,
       },
       acquisitions: {
         itemsWithPurchaseDate,

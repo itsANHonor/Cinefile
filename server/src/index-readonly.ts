@@ -17,6 +17,7 @@ import statisticsRoutes from './routes/statistics.routes';
 import historyReadOnlyRoutes from './routes/history-readonly.routes';
 import libraryReadOnlyRoutes from './routes/library-readonly.routes';
 import letterboxdReadOnlyRoutes from './routes/letterboxd-readonly.routes';
+import { getOrCreateShelfThumbnail, SHELF_THUMB_WIDTH } from './services/thumbnail.service';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -81,6 +82,26 @@ app.use(
     },
   }),
 );
+
+// Disk-cached shelf LOD thumbnail endpoint (WebGL-safe CORS + immutable cache)
+app.get('/api/uploads/thumb/:filename', async (req, res) => {
+  try {
+    const widthParam = req.query.w !== undefined ? Number(req.query.w) : SHELF_THUMB_WIDTH;
+    const width = Number.isFinite(widthParam) ? widthParam : SHELF_THUMB_WIDTH;
+    const thumb = await getOrCreateShelfThumbnail(req.params.filename, width);
+    if (!thumb) {
+      return res.status(404).json({ error: 'Thumbnail not found' });
+    }
+    res.setHeader('Content-Type', thumb.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.sendFile(thumb.path);
+  } catch (err) {
+    console.error('Error generating shelf thumbnail:', err);
+    res.status(500).json({ error: 'Failed to generate thumbnail' });
+  }
+});
 
 // Apply rate limiting to all API routes
 app.use('/api', apiLimiter);

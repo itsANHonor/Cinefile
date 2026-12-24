@@ -22,6 +22,8 @@ interface ActiveFilterInput {
   selectedDecades: string[];
   selectedEditions?: string[];
   selectedVersions?: string[];
+  selectedCaseTypes?: string[];
+  hasSlipcover?: boolean;
   selectedSeries?: number[];
   director?: string;
   actor?: string;
@@ -37,6 +39,8 @@ export const countActiveFilters = ({
   selectedDecades,
   selectedEditions = [],
   selectedVersions = [],
+  selectedCaseTypes = [],
+  hasSlipcover,
   selectedSeries = [],
   director = '',
   actor = '',
@@ -51,6 +55,8 @@ export const countActiveFilters = ({
     selectedDecades.length +
     selectedEditions.length +
     selectedVersions.length +
+    selectedCaseTypes.length +
+    (hasSlipcover !== undefined ? 1 : 0) +
     selectedSeries.length +
     (director.trim() ? 1 : 0) +
     (actor.trim() ? 1 : 0) +
@@ -68,12 +74,16 @@ interface FilterPanelProps {
   selectedDecades: string[];
   selectedEditions?: string[];
   selectedVersions?: string[];
+  selectedCaseTypes?: string[];
+  hasSlipcover?: boolean;
   selectedSeries?: number[];
   selectedRatings?: number[];
   availableGenres: Array<{ id: number; name: string }>;
   availableDecades: string[];
   availableEditions?: Array<{ tag: string; count?: number }>;
   availableVersions?: Array<{ tag: string; count?: number }>;
+  availableCaseTypes?: Array<{ caseType: string; label: string; count?: number }>;
+  slipcoverCount?: number;
   availableSeries?: Array<{ id: number; name: string; count?: number }>;
   availableRatings?: Array<{ rating: number; count?: number }>;
   mediaType?: 'all' | 'movie' | 'tv_season';
@@ -84,6 +94,8 @@ interface FilterPanelProps {
   onDecadesChange: (decades: string[]) => void;
   onEditionsChange?: (editions: string[]) => void;
   onVersionsChange?: (versions: string[]) => void;
+  onCaseTypesChange?: (caseTypes: string[]) => void;
+  onHasSlipcoverChange?: (value: boolean | undefined) => void;
   onSeriesChange?: (series: number[]) => void;
   onRatingsChange?: (ratings: number[]) => void;
   onMediaTypeChange?: (mediaType: 'all' | 'movie' | 'tv_season') => void;
@@ -106,12 +118,16 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
   selectedDecades,
   selectedEditions = [],
   selectedVersions = [],
+  selectedCaseTypes = [],
+  hasSlipcover,
   selectedSeries = [],
   selectedRatings = [],
   availableGenres,
   availableDecades,
   availableEditions = [],
   availableVersions = [],
+  availableCaseTypes = [],
+  slipcoverCount,
   availableSeries = [],
   availableRatings = [],
   mediaType = 'all',
@@ -122,6 +138,8 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
   onDecadesChange,
   onEditionsChange,
   onVersionsChange,
+  onCaseTypesChange,
+  onHasSlipcoverChange,
   onSeriesChange,
   onRatingsChange,
   onMediaTypeChange,
@@ -660,6 +678,73 @@ const FilterPanel: React.FC<FilterPanelProps> = ({
                   )}
                 </>
               )}
+            </section>
+          )}
+
+          {onCaseTypesChange && availableCaseTypes.length > 0 && (
+            <section>
+              <div className="flex items-baseline justify-between mb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  Case Type
+                </h3>
+                {selectedCaseTypes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onCaseTypesChange([])}
+                    className="text-xs text-primary-600 dark:text-primary-400 hover:underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {availableCaseTypes.map((ct) => {
+                  const selected = selectedCaseTypes.includes(ct.caseType);
+                  return (
+                    <button
+                      key={ct.caseType}
+                      type="button"
+                      onClick={() =>
+                        onCaseTypesChange(
+                          selected
+                            ? selectedCaseTypes.filter((c) => c !== ct.caseType)
+                            : [...selectedCaseTypes, ct.caseType]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
+                        selected
+                          ? 'bg-primary-600 border-primary-600 text-white'
+                          : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      <span>{ct.label}</span>
+                      {ct.count !== undefined && (
+                        <span className={selected ? 'text-white/80' : 'text-gray-400'}>
+                          {ct.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {onHasSlipcoverChange && (
+                  <button
+                    type="button"
+                    onClick={() => onHasSlipcoverChange(hasSlipcover === true ? undefined : true)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
+                      hasSlipcover === true
+                        ? 'bg-primary-600 border-primary-600 text-white'
+                        : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    <span>Slipcover</span>
+                    {slipcoverCount !== undefined && (
+                      <span className={hasSlipcover === true ? 'text-white/80' : 'text-gray-400'}>
+                        {slipcoverCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
             </section>
           )}
 

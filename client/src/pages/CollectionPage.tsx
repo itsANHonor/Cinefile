@@ -288,6 +288,8 @@ const CollectionPage: React.FC = () => {
         decades: params.decades.length > 0 ? params.decades : undefined,
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
+        case_types: params.caseTypes.length > 0 ? params.caseTypes : undefined,
+        has_slipcover: params.hasSlipcover,
         series: params.series.length > 0 ? params.series : undefined,
         ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
@@ -342,6 +344,8 @@ const CollectionPage: React.FC = () => {
         decades: params.decades.length > 0 ? params.decades : undefined,
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
+        case_types: params.caseTypes.length > 0 ? params.caseTypes : undefined,
+        has_slipcover: params.hasSlipcover,
         series: params.series.length > 0 ? params.series : undefined,
         ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
@@ -397,6 +401,8 @@ const CollectionPage: React.FC = () => {
         decades: params.decades.length > 0 ? params.decades : undefined,
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
+        case_types: params.caseTypes.length > 0 ? params.caseTypes : undefined,
+        has_slipcover: params.hasSlipcover,
         series: params.series.length > 0 ? params.series : undefined,
         ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
@@ -461,6 +467,8 @@ const CollectionPage: React.FC = () => {
         decades: params.decades.length > 0 ? params.decades : undefined,
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
+        case_types: params.caseTypes.length > 0 ? params.caseTypes : undefined,
+        has_slipcover: params.hasSlipcover,
         series: params.series.length > 0 ? params.series : undefined,
         ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
@@ -648,6 +656,8 @@ const CollectionPage: React.FC = () => {
   );
   const availableEditions = React.useMemo(() => facets?.editions ?? [], [facets]);
   const availableVersions = React.useMemo(() => facets?.versions ?? [], [facets]);
+  const availableCaseTypes = React.useMemo(() => facets?.caseTypes ?? [], [facets]);
+  const slipcoverCount = facets?.slipcoverCount;
   const availableSeries = React.useMemo(() => facets?.series ?? [], [facets]);
   const availableRatings = React.useMemo(() => facets?.ratings ?? [], [facets]);
 
@@ -717,6 +727,8 @@ const CollectionPage: React.FC = () => {
         decades: params.decades.length > 0 ? params.decades : undefined,
         editions: params.editions.length > 0 ? params.editions : undefined,
         versions: params.versions.length > 0 ? params.versions : undefined,
+        case_types: params.caseTypes.length > 0 ? params.caseTypes : undefined,
+        has_slipcover: params.hasSlipcover,
         series: params.series.length > 0 ? params.series : undefined,
         ratings: params.ratings.length > 0 ? params.ratings : undefined,
         director: params.director || undefined,
@@ -929,6 +941,8 @@ const CollectionPage: React.FC = () => {
         availableDecades={availableDecades}
         availableEditions={availableEditions}
         availableVersions={availableVersions}
+        availableCaseTypes={availableCaseTypes}
+        slipcoverCount={slipcoverCount}
         availableSeries={availableSeries}
         availableRatings={availableRatings}
         resultCount={params.view === 'movies' ? moviesTotalCount : totalCount}

@@ -23,6 +23,11 @@ import {
   parseCustomImagesFromRow,
   resolveCustomImagesForWrite,
 } from '../utils/custom-images.util';
+import {
+  isValidCaseType,
+  resolveItemDimensionsMm,
+  stripRedundantPackagingTags,
+} from '../utils/case-presets.util';
 import { extractSpineColors } from '../services/color.service';
 import { letterboxdService } from '../services/letterboxd.service';
 import {
@@ -71,13 +76,59 @@ interface PhysicalItemWithMedia extends PhysicalItem {
   }>;
 }
 
+function parsePositiveMmOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.round(num * 10) / 10 : null;
+}
+
+function parseNullableBoolean(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (value === true || value === 1 || value === 'true' || value === '1') return 1;
+  if (value === false || value === 0 || value === 'false' || value === '0') return 0;
+  return null;
+}
+
+function buildCaseMetadataFields(item: any, parsedCustomImages: CustomImageEntry[], mediaCount?: number) {
+  const resolved = resolveItemDimensionsMm({
+    physical_format: item.physical_format,
+    edition_notes: item.edition_notes,
+    thickness_units: item.thickness_units,
+    width_mm: item.width_mm,
+    height_mm: item.height_mm,
+    depth_mm: item.depth_mm,
+    case_type: item.case_type,
+    has_slipcover: item.has_slipcover,
+    custom_images: parsedCustomImages,
+    custom_image_url: item.custom_image_url,
+    media_count: mediaCount,
+  });
+  return {
+    case_type: isValidCaseType(item.case_type) ? item.case_type : null,
+    has_slipcover:
+      item.has_slipcover === null || item.has_slipcover === undefined
+        ? null
+        : Boolean(item.has_slipcover),
+    effective_case_type: resolved.effectiveCaseType,
+    effective_has_slipcover: resolved.effectiveHasSlipcover,
+    effective_width_mm: resolved.widthMm,
+    effective_height_mm: resolved.heightMm,
+    effective_depth_mm: resolved.depthMm,
+  };
+}
+
 /**
  * GET /api/physical-items
  * Get all physical items with their linked media
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { format, genres, decades, editions, edition, versions, version, series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc', search, media_type, archived, page = '1', limit = '24' } = req.query;
+    const {
+      format, genres, decades, editions, edition, versions, version,
+      case_type, case_types, has_slipcover, case_type_status,
+      series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc',
+      search, media_type, archived, page = '1', limit = '24',
+    } = req.query;
 
     const isAdmin = isRequestAdmin(req);
     const showArchived = isAdmin && (archived === 'true' || archived === '1');
@@ -211,6 +262,70 @@ router.get('/', async (req: Request, res: Response) => {
     // Filter by movie version tags if specified (multi-select: comma-separated tags)
     if (versions || version) {
       query = applyVersionTagFilter(query, versions || version);
+    }
+
+    // Filter by unconfirmed/confirmed case_type status
+    if (case_type_status === 'unconfirmed') {
+      query = query.whereNull('physical_items.case_type');
+    } else if (case_type_status === 'confirmed') {
+      query = query.whereNotNull('physical_items.case_type');
+    }
+
+    // Filter by effective case_type and/or has_slipcover (consistent with facets)
+    const rawCaseTypesParam = case_types || case_type;
+    const requestedCaseTypes =
+      typeof rawCaseTypesParam === 'string'
+        ? rawCaseTypesParam.split(',').map((c) => c.trim()).filter(isValidCaseType)
+        : [];
+    const requestedSlipcover =
+      has_slipcover === 'true' || has_slipcover === '1'
+        ? true
+        : has_slipcover === 'false' || has_slipcover === '0'
+        ? false
+        : undefined;
+
+    if (requestedCaseTypes.length > 0 || requestedSlipcover !== undefined) {
+      const candidateRows = await db('physical_items')
+        .where(function () {
+          if (showArchived) {
+            this.where('physical_items.archived', 1);
+          } else {
+            this.where('physical_items.archived', 0).orWhereNull('physical_items.archived');
+          }
+        })
+        .select(
+          'id',
+          'physical_format',
+          'edition_notes',
+          'thickness_units',
+          'width_mm',
+          'height_mm',
+          'depth_mm',
+          'case_type',
+          'has_slipcover',
+          'custom_images',
+          'custom_image_url'
+        );
+      const wantedTypes = new Set(requestedCaseTypes);
+      const matchedIds: number[] = [];
+      for (const row of candidateRows) {
+        const resolved = resolveItemDimensionsMm(row);
+        if (wantedTypes.size > 0 && !wantedTypes.has(resolved.effectiveCaseType)) continue;
+        if (requestedSlipcover !== undefined && resolved.effectiveHasSlipcover !== requestedSlipcover) continue;
+        matchedIds.push(row.id);
+      }
+      if (matchedIds.length === 0) {
+        query = query.whereRaw('1 = 0');
+      } else {
+        query = query.where(function () {
+          const CHUNK = 500;
+          for (let i = 0; i < matchedIds.length; i += CHUNK) {
+            const slice = matchedIds.slice(i, i + CHUNK);
+            if (i === 0) this.whereIn('physical_items.id', slice);
+            else this.orWhereIn('physical_items.id', slice);
+          }
+        });
+      }
     }
 
     if (director) {
@@ -763,6 +878,7 @@ router.get('/', async (req: Request, res: Response) => {
         physical_format: item.physical_format ? (typeof item.physical_format === 'string' ? JSON.parse(item.physical_format) : item.physical_format) : [],
         store_links: item.store_links ? (typeof item.store_links === 'string' ? JSON.parse(item.store_links) : item.store_links) : [],
         thickness_units: item.thickness_units || 1,
+        ...buildCaseMetadataFields(item, parsedCustomImages, media.length),
         shelf_placement: placementByItemId.get(item.id) || null,
         media,
       };
@@ -930,6 +1046,54 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/physical-items/bulk-confirm-case-types
+ * Explicitly confirm case_type and has_slipcover on multiple items, with optional
+ * opt-in removal of exact pure-packaging tags (Steelbook, Slipcover, Digipack, Box Set).
+ */
+router.post('/bulk-confirm-case-types', authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const { items } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'items must be a non-empty array' });
+    }
+
+    const updatedIds: number[] = [];
+    await db.transaction(async (trx) => {
+      for (const entry of items) {
+        const itemId = Number(entry?.id);
+        if (!Number.isInteger(itemId) || itemId <= 0) {
+          throw new Error(`Invalid item id: ${entry?.id}`);
+        }
+        if (!isValidCaseType(entry?.case_type)) {
+          throw new Error(`Invalid case_type for item ${itemId}: ${entry?.case_type}`);
+        }
+
+        const existing = await trx('physical_items').where({ id: itemId }).first();
+        if (!existing) continue;
+
+        const updateData: Record<string, any> = {
+          case_type: entry.case_type,
+          has_slipcover: entry.has_slipcover ? 1 : 0,
+          updated_at: trx.fn.now(),
+        };
+
+        if (entry.strip_redundant_tags === true && existing.edition_notes) {
+          updateData.edition_notes = stripRedundantPackagingTags(existing.edition_notes);
+        }
+
+        await trx('physical_items').where({ id: itemId }).update(updateData);
+        updatedIds.push(itemId);
+      }
+    });
+
+    res.json({ updatedCount: updatedIds.length, updatedIds });
+  } catch (error: any) {
+    console.error('Error bulk confirming case types:', error);
+    res.status(400).json({ error: error?.message || 'Failed to bulk confirm case types' });
+  }
+});
+
+/**
  * GET /api/physical-items/:id
  * Get a specific physical item with its linked media
  */
@@ -1061,6 +1225,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       physical_format: JSON.parse(physicalItem.physical_format),
       store_links: physicalItem.store_links ? JSON.parse(physicalItem.store_links) : [],
       thickness_units: physicalItem.thickness_units || 1,
+      ...buildCaseMetadataFields(physicalItem, parsedCustomImages, media.length),
       shelf_placement: placement || null,
       media,
     };
@@ -1090,10 +1255,15 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
       barcode, asin,
       media, store_links, sort_name,
       thickness_units, width_mm, height_mm, depth_mm,
+      case_type, has_slipcover,
       sort_series_id, // Used for sorting preference
       media_primary_series_id, // When set, adds all media to this series and sets it as their primary
       archived, archive_reason
     } = req.body;
+
+    if (case_type !== undefined && case_type !== null && case_type !== '' && !isValidCaseType(case_type)) {
+      return res.status(400).json({ error: `Invalid case_type: ${case_type}` });
+    }
 
     // Validate notes length (max 2000 characters)
     if (notes && typeof notes === 'string' && notes.length > 2000) {
@@ -1203,9 +1373,11 @@ router.post('/', authMiddleware, async (req: Request, res: Response) => {
         barcode: normalizeBarcode(barcode),
         asin: normalizeAsin(asin) || extractAsinFromStoreLinks(store_links),
         thickness_units: Math.max(1, parseInt(thickness_units) || 1),
-        width_mm: width_mm || null,
-        height_mm: height_mm || null,
-        depth_mm: depth_mm || null,
+        width_mm: parsePositiveMmOrNull(width_mm),
+        height_mm: parsePositiveMmOrNull(height_mm),
+        depth_mm: parsePositiveMmOrNull(depth_mm),
+        case_type: isValidCaseType(case_type) ? case_type : null,
+        has_slipcover: parseNullableBoolean(has_slipcover),
         store_links: store_links ? JSON.stringify(store_links) : null,
         sort_series_id: sort_series_id || null,
       };
@@ -1395,6 +1567,7 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
       name, physical_format, edition_notes, notes, notes_public,
       custom_image_url, custom_images, purchase_date, cost, barcode, asin, store_links, sort_name,
       thickness_units, width_mm, height_mm, depth_mm,
+      case_type, has_slipcover,
       spine_color, spine_color_accent, case_color, spine_display,
       sort_series_id, // Used for sorting preference
       media_primary_series_id, // When set, adds all media to this series and sets it as their primary
@@ -1415,6 +1588,9 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
     }
     if (spine_display !== undefined && spine_display !== null && spine_display !== 'color' && spine_display !== 'photo') {
       return res.status(400).json({ error: "spine_display must be 'color', 'photo', or null" });
+    }
+    if (case_type !== undefined && case_type !== null && case_type !== '' && !isValidCaseType(case_type)) {
+      return res.status(400).json({ error: `Invalid case_type: ${case_type}` });
     }
 
     // Check if physical item exists
@@ -1523,9 +1699,11 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
     if (spine_color_accent !== undefined) updateData.spine_color_accent = spine_color_accent || null;
     if (case_color !== undefined) updateData.case_color = case_color || null;
     if (spine_display !== undefined) updateData.spine_display = spine_display || null;
-    if (width_mm !== undefined) updateData.width_mm = width_mm || null;
-    if (height_mm !== undefined) updateData.height_mm = height_mm || null;
-    if (depth_mm !== undefined) updateData.depth_mm = depth_mm || null;
+    if (width_mm !== undefined) updateData.width_mm = parsePositiveMmOrNull(width_mm);
+    if (height_mm !== undefined) updateData.height_mm = parsePositiveMmOrNull(height_mm);
+    if (depth_mm !== undefined) updateData.depth_mm = parsePositiveMmOrNull(depth_mm);
+    if (case_type !== undefined) updateData.case_type = isValidCaseType(case_type) ? case_type : null;
+    if (has_slipcover !== undefined) updateData.has_slipcover = parseNullableBoolean(has_slipcover);
     if (sort_series_id !== undefined) updateData.sort_series_id = sort_series_id || null;
     
     // Handle sort_name: if explicitly provided, use it; otherwise recalculate if name changed

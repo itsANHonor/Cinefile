@@ -1,6 +1,19 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiService } from '../services/api.service';
-import { CoverCandidate } from '../types';
+import { CoverAnalysisResult, CoverCandidate } from '../types';
+import PerspectiveCropModal from './PerspectiveCropModal';
+
+const BUNDLE_LABEL_OPTIONS = [
+  'Front',
+  'Back',
+  'Spine',
+  'Slipcover',
+  'Slipcover Back',
+  'Slipcover Spine',
+  'Inside',
+  'Disc',
+  'Overview',
+] as const;
 
 export interface PosterMovieOption {
   tmdbId: number;
@@ -13,6 +26,10 @@ export interface PosterSelectorProps {
   tmdbId?: number | null;
   movieTitle: string;
   onSelect: (url: string, candidate?: CoverCandidate) => void;
+  onSelectBundle?: (
+    images: Array<{ url: string; label: string }>,
+    packagingHints?: string[]
+  ) => void;
   onClose: () => void;
   currentPosterUrl?: string;
   mediaType?: 'movie' | 'tv_season';
@@ -49,6 +66,7 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
   tmdbId,
   movieTitle,
   onSelect,
+  onSelectBundle,
   onClose,
   currentPosterUrl,
   mediaType,
@@ -103,6 +121,31 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
   const [imageDimensions, setImageDimensions] = useState<Record<string, { width: number; height: number }>>({});
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [fitContain, setFitContain] = useState(true);
+
+  // Release bundle ("Fetch All Sides") state
+  const [bundleLoadingId, setBundleLoadingId] = useState<string | null>(null);
+  const [activeBundle, setActiveBundle] = useState<{
+    releaseUrl: string;
+    title: string;
+    packagingHints: string[];
+    items: Array<{
+      url: string;
+      thumbnailUrl: string;
+      label: string;
+      checked: boolean;
+      detectedArchetype?: string;
+      classificationReason?: string;
+    }>;
+  } | null>(null);
+  const [isImportingBundle, setIsImportingBundle] = useState(false);
+  const [rectifyTarget, setRectifyTarget] = useState<{
+    index?: number;
+    url: string;
+    label: string;
+    analysis?: CoverAnalysisResult | null;
+    candidate?: CoverCandidate;
+    fromSingleSelect?: boolean;
+  } | null>(null);
 
   const postersPerPage = 40;
   const pageCount = Math.ceil(posters.length / postersPerPage);
@@ -223,6 +266,33 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
     setDownloadError(null);
 
     try {
+      // Download + run local CV analysis so angled 3D packshots / full-wraps offer Preview & Confirm split
+      if (onSelectBundle) {
+        try {
+          const analysis = await apiService.analyzeCover(candidate.url);
+          if (
+            analysis.localUrl &&
+            (analysis.archetype === 'angled_packshot_3d' || analysis.archetype === 'flat_full_wrap') &&
+            (analysis.confidence === 'high' || analysis.confidence === 'medium')
+          ) {
+            setRectifyTarget({
+              url: analysis.localUrl,
+              label: 'Front',
+              analysis,
+              candidate,
+              fromSingleSelect: true,
+            });
+            return;
+          }
+          if (analysis.localUrl) {
+            onSelect(analysis.localUrl, candidate);
+            return;
+          }
+        } catch {
+          // Fall through to standard cover download
+        }
+      }
+
       const saved = await apiService.downloadRemoteCover(candidate.url);
       onSelect(saved.url, candidate);
     } catch (err: any) {
@@ -254,6 +324,66 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
       return;
     }
     setFailedImages((prev) => ({ ...prev, [candidate.id]: true }));
+  };
+
+  const handleFetchAllSides = async (candidate: CoverCandidate, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const target = candidate.productUrl || candidate.asin;
+    if (!target || bundleLoadingId) return;
+    setBundleLoadingId(candidate.id);
+    setDownloadError(null);
+    try {
+      const bundle = await apiService.extractReleaseBundle(target);
+      setActiveBundle({
+        releaseUrl: bundle.releaseUrl,
+        title: bundle.title,
+        packagingHints: bundle.packagingHints || [],
+        items: bundle.images.map((img) => ({
+          url: img.url,
+          thumbnailUrl: img.thumbnailUrl,
+          label: img.suggestedLabel || 'Front',
+          checked:
+            img.suggestedLabel.toLowerCase() !== 'overview' &&
+            !img.suggestedLabel.toLowerCase().startsWith('gallery '),
+          detectedArchetype: img.detectedArchetype,
+          classificationReason: img.classificationReason,
+        })),
+      });
+    } catch (err: any) {
+      setDownloadError(err?.response?.data?.error || 'Could not fetch release sides.');
+    } finally {
+      setBundleLoadingId(null);
+    }
+  };
+
+  const handleImportBundle = async () => {
+    if (!activeBundle) return;
+    const selected = activeBundle.items.filter((i) => i.checked);
+    if (selected.length === 0) return;
+    setIsImportingBundle(true);
+    setDownloadError(null);
+    try {
+      const res = await apiService.downloadCoverBundle(
+        selected.map((s) => ({ url: s.url, label: s.label }))
+      );
+      if (res.images.length === 0) {
+        setDownloadError('Could not download any of the selected side images.');
+        return;
+      }
+      if (onSelectBundle) {
+        onSelectBundle(
+          res.images.map((img) => ({ url: img.url, label: img.label })),
+          activeBundle.packagingHints
+        );
+      } else {
+        onSelect(res.images[0].url);
+      }
+      setActiveBundle(null);
+    } catch (err: any) {
+      setDownloadError(err?.response?.data?.error || 'Failed to import release bundle.');
+    } finally {
+      setIsImportingBundle(false);
+    }
   };
 
   const filteredBoxArtResults = boxArtResults.filter((item) => {
@@ -354,6 +484,16 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
                 >
                   {candidate.subtitle}
                 </p>
+              )}
+              {(candidate.productUrl || candidate.asin) && onSelectBundle && (
+                <button
+                  type="button"
+                  onClick={(e) => handleFetchAllSides(candidate, e)}
+                  disabled={Boolean(bundleLoadingId)}
+                  className="mt-2 w-full rounded bg-primary-600/10 hover:bg-primary-600/20 text-primary-700 dark:text-primary-300 border border-primary-500/30 px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-50"
+                >
+                  {bundleLoadingId === candidate.id ? 'Scanning sides…' : 'Fetch All Sides'}
+                </button>
               )}
             </div>
           </div>
@@ -458,6 +598,136 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
 
           {/* Tab Content */}
           <div className="flex-1 overflow-y-auto p-4">
+            {activeBundle && (
+              <div className="mb-5 rounded-xl border border-primary-500/40 bg-primary-50/40 dark:bg-primary-950/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      All Sides Found — {activeBundle.title}
+                    </h4>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                      <a
+                        href={activeBundle.releaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary-600 dark:text-primary-400 hover:underline"
+                      >
+                        View release page
+                      </a>
+                      {activeBundle.packagingHints.map((hint) => (
+                        <span
+                          key={hint}
+                          className="rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200"
+                        >
+                          {hint}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveBundle(null)}
+                      className="rounded-md border border-gray-300 dark:border-gray-600 px-2.5 py-1 text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                    >
+                      Back to search
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleImportBundle}
+                      disabled={isImportingBundle || activeBundle.items.every((i) => !i.checked)}
+                      className="rounded-md bg-primary-600 hover:bg-primary-700 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {isImportingBundle
+                        ? 'Importing…'
+                        : `Import Selected (${activeBundle.items.filter((i) => i.checked).length})`}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                  {activeBundle.items.map((item, idx) => (
+                    <div
+                      key={`${item.url}-${idx}`}
+                      className={`rounded-lg border p-2 bg-white dark:bg-gray-800 space-y-2 ${
+                        item.checked ? 'border-primary-500' : 'border-gray-200 dark:border-gray-700 opacity-70'
+                      }`}
+                    >
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-gray-800 dark:text-gray-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={item.checked}
+                          onChange={(e) =>
+                            setActiveBundle((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    items: prev.items.map((it, i) =>
+                                      i === idx ? { ...it, checked: e.target.checked } : it
+                                    ),
+                                  }
+                                : null
+                            )
+                          }
+                          className="rounded border-gray-300 text-primary-600"
+                        />
+                        <span>Include</span>
+                      </label>
+                      <img
+                        src={item.thumbnailUrl || item.url}
+                        alt={item.label}
+                        className="mx-auto h-28 w-full object-contain rounded bg-gray-100 dark:bg-gray-900"
+                      />
+                      <select
+                        value={item.label}
+                        onChange={(e) =>
+                          setActiveBundle((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  items: prev.items.map((it, i) =>
+                                    i === idx ? { ...it, label: e.target.value } : it
+                                  ),
+                                }
+                              : null
+                          )
+                        }
+                        className="w-full rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-1.5 py-1 text-xs text-gray-900 dark:text-gray-100"
+                      >
+                        {BUNDLE_LABEL_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                      {item.detectedArchetype === 'angled_packshot_3d' && (
+                        <span className="inline-block rounded bg-amber-100 dark:bg-amber-900/40 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 dark:text-amber-200">
+                          3D Packshot
+                        </span>
+                      )}
+                      {item.detectedArchetype === 'flat_full_wrap' && (
+                        <span className="inline-block rounded bg-purple-100 dark:bg-purple-900/40 px-1.5 py-0.5 text-[9px] font-semibold text-purple-800 dark:text-purple-200">
+                          Full Wrap
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRectifyTarget({ index: idx, url: item.url, label: item.label })
+                        }
+                        className="w-full rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-[10px] font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                      >
+                        {item.detectedArchetype === 'angled_packshot_3d'
+                          ? 'Split Front + Spine'
+                          : item.detectedArchetype === 'flat_full_wrap'
+                            ? 'Split Wrap'
+                            : 'Split / Rectify'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {/* TAB 1: BOX ART SEARCH */}
             {activeTab === 'boxart' && (
               <div className="space-y-4">
@@ -714,6 +984,47 @@ const PosterSelector: React.FC<PosterSelectorProps> = ({
           </div>
         </div>
       </div>
+      {rectifyTarget && (
+        <PerspectiveCropModal
+          isOpen
+          imageUrl={rectifyTarget.url}
+          initialLabel={rectifyTarget.label}
+          initialAnalysis={rectifyTarget.analysis || null}
+          itemName={movieTitle}
+          onClose={() => setRectifyTarget(null)}
+          onUseOriginal={
+            rectifyTarget.fromSingleSelect
+              ? () => {
+                  onSelect(rectifyTarget.url, rectifyTarget.candidate);
+                  setRectifyTarget(null);
+                }
+              : undefined
+          }
+          onSavedMultiple={(savedList) => {
+            if (rectifyTarget.fromSingleSelect && onSelectBundle) {
+              onSelectBundle(savedList);
+            } else {
+              setActiveBundle((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      items: [
+                        ...prev.items,
+                        ...savedList.map((s) => ({
+                          url: s.url,
+                          thumbnailUrl: s.url,
+                          label: s.label,
+                          checked: true,
+                        })),
+                      ],
+                    }
+                  : null
+              );
+            }
+            setRectifyTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 };

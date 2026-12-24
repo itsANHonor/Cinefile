@@ -198,6 +198,9 @@ export const BarcodeScanPanel: React.FC<BarcodeScanPanelProps> = ({
   const [bulkFormat, setBulkFormat] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [importResults, setImportResults] = useState<BulkCreatePhysicalItemsResponse | null>(null);
+  const [artBackfillJobId, setArtBackfillJobId] = useState<string | null>(null);
+  const [artBackfillStatus, setArtBackfillStatus] = useState<any>(null);
+  const artPollRef = useRef<number | null>(null);
 
   useEffect(() => {
     onBusyChange?.(isImporting);
@@ -556,6 +559,33 @@ export const BarcodeScanPanel: React.FC<BarcodeScanPanelProps> = ({
     return out;
   }, [drafts]);
 
+  useEffect(() => {
+    if (!artBackfillJobId) return;
+    const poll = async () => {
+      try {
+        const next = await apiService.getBulkArtworkBackfillStatus(artBackfillJobId);
+        setArtBackfillStatus(next);
+        if (next.status === 'completed' || next.status === 'failed' || next.status === 'cancelled') {
+          if (artPollRef.current !== null) {
+            window.clearInterval(artPollRef.current);
+            artPollRef.current = null;
+          }
+          if (next.meta?.updated > 0) onSuccess();
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+    poll();
+    artPollRef.current = window.setInterval(poll, 1500);
+    return () => {
+      if (artPollRef.current !== null) {
+        window.clearInterval(artPollRef.current);
+        artPollRef.current = null;
+      }
+    };
+  }, [artBackfillJobId, onSuccess]);
+
   const handleImport = async () => {
     if (importableDtos.length === 0) {
       toast({
@@ -578,6 +608,30 @@ export const BarcodeScanPanel: React.FC<BarcodeScanPanelProps> = ({
           type: 'success',
         });
         onSuccess();
+
+        // Automatically kick off multi-side package artwork fetching for the newly imported items
+        const createdIds = results.successful
+          .map((s) => s.physicalItem?.id)
+          .filter((id): id is number => typeof id === 'number' && id > 0);
+        if (createdIds.length > 0) {
+          apiService
+            .startBulkArtworkBackfill({ itemIds: createdIds, delayMs: 800 })
+            .then((job) => {
+              if (job.total > 0) {
+                setArtBackfillJobId(job.jobId);
+                setArtBackfillStatus({
+                  status: 'running',
+                  total: job.total,
+                  completed: 0,
+                  successful: 0,
+                  failed: 0,
+                });
+              }
+            })
+            .catch(() => {
+              // Non-fatal: users can always re-run backfill later in Settings
+            });
+        }
       }
     } catch (err: any) {
       console.error('Barcode bulk import failed:', err);
@@ -1101,6 +1155,49 @@ export const BarcodeScanPanel: React.FC<BarcodeScanPanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              {artBackfillStatus && (
+                <div className="rounded-[--radius-control] border border-primary-200 dark:border-primary-800 bg-primary-50/60 dark:bg-primary-950/30 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-content">
+                      {artBackfillStatus.status === 'running'
+                        ? `Fetching package artwork (Front/Back/Spine/Slipcover)${artBackfillStatus.current ? `: ${artBackfillStatus.current}` : '…'}`
+                        : `Package artwork fetch ${artBackfillStatus.status}`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-content-muted tabular-nums">
+                        {artBackfillStatus.completed || 0}/{artBackfillStatus.total || 0}
+                      </span>
+                      {artBackfillStatus.status === 'running' && artBackfillJobId && (
+                        <button
+                          type="button"
+                          onClick={() => apiService.cancelBulkArtworkBackfill(artBackfillJobId)}
+                          className="text-primary-600 dark:text-primary-400 hover:underline font-medium"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                    <div
+                      className="h-full rounded-full bg-primary-600 transition-all"
+                      style={{
+                        width: `${
+                          artBackfillStatus.total > 0
+                            ? Math.round(((artBackfillStatus.completed || 0) / artBackfillStatus.total) * 100)
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-content-muted">
+                    Updated: {artBackfillStatus.meta?.updated ?? artBackfillStatus.successful ?? 0} · Skipped:{' '}
+                    {artBackfillStatus.meta?.skipped ?? 0} · Needs review:{' '}
+                    {artBackfillStatus.meta?.needsReview?.length ?? 0}
+                  </p>
+                </div>
+              )}
 
               {importResults.failed.length > 0 && (
                 <div className="rounded-[--radius-control] border border-red-200 dark:border-red-800 bg-red-50/60 dark:bg-red-900/10 p-3">

@@ -36,6 +36,32 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Sheet } from '../components/ui/Sheet';
+import type { ShelfFacingMode, ShelfScaleMode } from '../components/library3d/Shelf3DStrip';
+
+const LazyShelf3DStageProvider = React.lazy(
+  () => import('../components/library3d/Shelf3DStageProvider')
+);
+const LazyShelf3DInspectorModal = React.lazy(
+  () => import('../components/library3d/Shelf3DInspectorModal')
+);
+
+function readStoredPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const val = window.localStorage.getItem(key);
+    if (val && (allowed as readonly string[]).includes(val)) return val as T;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function writeStoredPref(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type ShelfWidthUnit = 'cases' | 'in' | 'cm';
 
@@ -203,6 +229,19 @@ const PhysicalLibraryPage: React.FC<PhysicalLibraryPageProps> = ({
   const [showAddShelf, setShowAddShelf] = useState<number | null>(null); // group id
   const [editingGroup, setEditingGroup] = useState<ShelfGroup | null>(null);
   const [editingShelf, setEditingShelf] = useState<Shelf | null>(null);
+  const [shelfViewMode, setShelfViewMode] = useState<'2d' | '3d'>(() =>
+    readStoredPref('cinefile_shelf_view_mode', ['2d', '3d'] as const, '2d')
+  );
+  const [shelfFacing, setShelfFacing] = useState<ShelfFacingMode>(() =>
+    readStoredPref('cinefile_shelf_facing', ['spines', 'covers'] as const, 'spines')
+  );
+  const [shelfScale, setShelfScale] = useState<ShelfScaleMode>(() =>
+    readStoredPref('cinefile_shelf_scale', ['compact', 'standard', 'large'] as const, 'standard')
+  );
+  const [inspect3DTarget, setInspect3DTarget] = useState<{
+    shelf: Shelf;
+    placementIndex: number;
+  } | null>(null);
 
   // Form state for inline modals
   const [formName, setFormName] = useState('');
@@ -984,6 +1023,54 @@ const PhysicalLibraryPage: React.FC<PhysicalLibraryPageProps> = ({
               </div>
             </div>
 
+            {/* 2D Edit / 3D Virtual Shelf View Controls */}
+            <div className="flex flex-wrap items-center gap-2">
+              {shelfViewMode === '3d' && (
+                <>
+                  <SegmentedControl
+                    value={shelfFacing}
+                    onChange={(next) => {
+                      const val = next as ShelfFacingMode;
+                      setShelfFacing(val);
+                      writeStoredPref('cinefile_shelf_facing', val);
+                    }}
+                    options={[
+                      { value: 'spines', label: 'Spines' },
+                      { value: 'covers', label: 'Covers' },
+                    ]}
+                    name="3d-shelf-orientation"
+                  />
+                  <SegmentedControl
+                    value={shelfScale}
+                    onChange={(next) => {
+                      const val = next as ShelfScaleMode;
+                      setShelfScale(val);
+                      writeStoredPref('cinefile_shelf_scale', val);
+                    }}
+                    options={[
+                      { value: 'compact', label: 'S' },
+                      { value: 'standard', label: 'M' },
+                      { value: 'large', label: 'L' },
+                    ]}
+                    name="3d-shelf-scale"
+                  />
+                </>
+              )}
+              <SegmentedControl
+                value={shelfViewMode}
+                onChange={(next) => {
+                  const val = next as '2d' | '3d';
+                  setShelfViewMode(val);
+                  writeStoredPref('cinefile_shelf_view_mode', val);
+                }}
+                options={[
+                  { value: '2d', label: canEdit ? '2D Edit' : '2D' },
+                  { value: '3d', label: '3D Shelf' },
+                ]}
+                name="shelf-view-mode"
+              />
+            </div>
+
           </div>
         </div>
 
@@ -1011,32 +1098,48 @@ const PhysicalLibraryPage: React.FC<PhysicalLibraryPageProps> = ({
             }
           />
         ) : (
-          <SortableContext
-            items={library.groups.map(g => `group-${g.id}`)}
-            strategy={verticalListSortingStrategy}
+          <React.Suspense
+            fallback={
+              <div className="space-y-4">
+                <Skeleton className="h-56 w-full rounded-xl" />
+              </div>
+            }
           >
-            <div className="space-y-4">
-              {library.groups.map((group) => (
-                <div key={group.id} id={`shelf-group-${group.id}`}>
-                  <ShelfGroupCard
-                    group={group}
-                    isEditMode={canEdit}
-                    matchingItemIds={matchingItemIds}
-                    onEditGroup={openEditGroup}
-                    onDeleteGroup={handleDeleteGroup}
-                    onAddShelf={openAddShelf}
-                    onEditShelf={openEditShelf}
-                    onDeleteShelf={handleDeleteShelf}
-                    onRemovePlacement={handleRemovePlacement}
-                    onItemClick={handleItemClick}
-                    onSpineColorEdit={(itemId) => setEditingSpineColorItemId(itemId)}
-                    onTogglePin={handleTogglePin}
-                    onOpenPhotos={() => handleOpenGroupPhotos(group.id)}
-                  />
+            <LazyShelf3DStageProvider enabled={shelfViewMode === '3d'}>
+              <SortableContext
+                items={library.groups.map(g => `group-${g.id}`)}
+                strategy={verticalListSortingStrategy}
+              >
+                <div className="space-y-4">
+                  {library.groups.map((group) => (
+                    <div key={group.id} id={`shelf-group-${group.id}`}>
+                      <ShelfGroupCard
+                        group={group}
+                        isEditMode={canEdit && shelfViewMode === '2d'}
+                        viewMode={shelfViewMode}
+                        shelfFacing={shelfFacing}
+                        shelfScale={shelfScale}
+                        matchingItemIds={matchingItemIds}
+                        onEditGroup={openEditGroup}
+                        onDeleteGroup={handleDeleteGroup}
+                        onAddShelf={openAddShelf}
+                        onEditShelf={openEditShelf}
+                        onDeleteShelf={handleDeleteShelf}
+                        onRemovePlacement={handleRemovePlacement}
+                        onItemClick={handleItemClick}
+                        onInspect3DPlacement={(shelf, placementIndex) =>
+                          setInspect3DTarget({ shelf, placementIndex })
+                        }
+                        onSpineColorEdit={(itemId) => setEditingSpineColorItemId(itemId)}
+                        onTogglePin={handleTogglePin}
+                        onOpenPhotos={() => handleOpenGroupPhotos(group.id)}
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </SortableContext>
+              </SortableContext>
+            </LazyShelf3DStageProvider>
+          </React.Suspense>
         )}
 
         {/* Unassigned Items - Inline collapsible section */}
@@ -1061,6 +1164,23 @@ const PhysicalLibraryPage: React.FC<PhysicalLibraryPageProps> = ({
             setEditingSpineColorItemId(null);
           }}
         />
+      )}
+
+      {/* Pull-Off-Shelf 3D Inspector Modal */}
+      {inspect3DTarget && (
+        <React.Suspense fallback={null}>
+          <LazyShelf3DInspectorModal
+            shelf={inspect3DTarget.shelf}
+            placementIndex={inspect3DTarget.placementIndex}
+            isOpen
+            canEdit={canEdit}
+            onClose={() => setInspect3DTarget(null)}
+            onNavigateIndex={(nextIndex) =>
+              setInspect3DTarget((prev) => (prev ? { ...prev, placementIndex: nextIndex } : null))
+            }
+            onViewDetails={(physicalItemId) => handleItemClick(physicalItemId)}
+          />
+        </React.Suspense>
       )}
 
       {/* Organize Rules Studio */}

@@ -16,6 +16,7 @@ import {
   normalizeCost,
 } from '../utils/identifiers.util';
 import { resolveCustomImagesForWrite } from '../utils/custom-images.util';
+import { isValidCaseType } from '../utils/case-presets.util';
 import {
   recordBulkItemsAddedEvents,
   removeAllPhysicalItemEvents,
@@ -57,6 +58,11 @@ interface MediaExportRow {
   store_links: string | null;
   custom_image_url: string | null;
   custom_images?: string | null;
+  case_type?: string | null;
+  has_slipcover?: boolean | number | null;
+  width_mm?: number | null;
+  height_mm?: number | null;
+  depth_mm?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -94,6 +100,11 @@ interface MediaImportRow {
   store_links?: string;
   custom_image_url?: string;
   custom_images?: string;
+  case_type?: string;
+  has_slipcover?: string | boolean;
+  width_mm?: string | number;
+  height_mm?: string | number;
+  depth_mm?: string | number;
 }
 
 /**
@@ -443,6 +454,11 @@ router.get('/export', authMiddleware, async (req: Request, res: Response) => {
         'physical_items.store_links',
         'physical_items.custom_image_url',
         'physical_items.custom_images',
+        'physical_items.case_type',
+        'physical_items.has_slipcover',
+        'physical_items.width_mm',
+        'physical_items.height_mm',
+        'physical_items.depth_mm',
         'physical_items.created_at',
         'physical_items.updated_at',
         'physical_item_media.disc_number',
@@ -483,6 +499,11 @@ router.get('/export', authMiddleware, async (req: Request, res: Response) => {
         'physical_items.store_links',
         'physical_items.custom_image_url',
         'physical_items.custom_images',
+        'physical_items.case_type',
+        'physical_items.has_slipcover',
+        'physical_items.width_mm',
+        'physical_items.height_mm',
+        'physical_items.depth_mm',
         'physical_items.created_at',
         'physical_items.updated_at',
         'physical_item_media.disc_number',
@@ -542,6 +563,11 @@ router.get('/export', authMiddleware, async (req: Request, res: Response) => {
       'store_links',
       'custom_image_url',
       'custom_images',
+      'case_type',
+      'has_slipcover',
+      'width_mm',
+      'height_mm',
+      'depth_mm',
       'created_at',
       'updated_at',
     ];
@@ -592,6 +618,11 @@ router.get('/export', authMiddleware, async (req: Request, res: Response) => {
         escapeCSV(item.store_links), // Already JSON string in DB
         escapeCSV(item.custom_image_url),
         escapeCSV(item.custom_images),
+        escapeCSV(item.case_type),
+        escapeCSV(item.has_slipcover === null || item.has_slipcover === undefined ? '' : (item.has_slipcover ? 'true' : 'false')),
+        escapeCSV(item.width_mm ?? ''),
+        escapeCSV(item.height_mm ?? ''),
+        escapeCSV(item.depth_mm ?? ''),
         escapeCSV(item.created_at),
         escapeCSV(item.updated_at),
       ];
@@ -935,6 +966,16 @@ router.post('/import', authMiddleware, async (req: Request, res: Response) => {
               store_links: movies[0].store_links || null,
               custom_image_url: resolvedImportImages.custom_image_url,
               custom_images: resolvedImportImages.custom_images,
+              case_type: isValidCaseType(movies[0].case_type) ? movies[0].case_type : null,
+              has_slipcover:
+                movies[0].has_slipcover === undefined || movies[0].has_slipcover === ''
+                  ? null
+                  : isCsvTruthy(movies[0].has_slipcover)
+                  ? 1
+                  : 0,
+              width_mm: Number(movies[0].width_mm) > 0 ? Number(movies[0].width_mm) : null,
+              height_mm: Number(movies[0].height_mm) > 0 ? Number(movies[0].height_mm) : null,
+              depth_mm: Number(movies[0].depth_mm) > 0 ? Number(movies[0].depth_mm) : null,
             };
 
             const [physicalItemId] = await trx('physical_items').insert(physicalItemData);

@@ -3,10 +3,39 @@ import { db } from '../database';
 import { applyEditionTagFilter, applyVersionTagFilter } from '../utils/edition-tags.util';
 import { applyItemActorFilter, applyItemDirectorFilter } from '../utils/person-filter.util';
 import { applyItemRatingFilter } from '../utils/rating-filter.util';
-import { parseCustomImagesFromRow } from '../utils/custom-images.util';
+import { parseCustomImagesFromRow, CustomImageEntry } from '../utils/custom-images.util';
+import { isValidCaseType, resolveItemDimensionsMm } from '../utils/case-presets.util';
 import { normalizeCost } from '../utils/identifiers.util';
 
 const router = Router();
+
+function buildCaseMetadataFields(item: any, parsedCustomImages: CustomImageEntry[], mediaCount?: number) {
+  const resolved = resolveItemDimensionsMm({
+    physical_format: item.physical_format,
+    edition_notes: item.edition_notes,
+    thickness_units: item.thickness_units,
+    width_mm: item.width_mm,
+    height_mm: item.height_mm,
+    depth_mm: item.depth_mm,
+    case_type: item.case_type,
+    has_slipcover: item.has_slipcover,
+    custom_images: parsedCustomImages,
+    custom_image_url: item.custom_image_url,
+    media_count: mediaCount,
+  });
+  return {
+    case_type: isValidCaseType(item.case_type) ? item.case_type : null,
+    has_slipcover:
+      item.has_slipcover === null || item.has_slipcover === undefined
+        ? null
+        : Boolean(item.has_slipcover),
+    effective_case_type: resolved.effectiveCaseType,
+    effective_has_slipcover: resolved.effectiveHasSlipcover,
+    effective_width_mm: resolved.widthMm,
+    effective_height_mm: resolved.heightMm,
+    effective_depth_mm: resolved.depthMm,
+  };
+}
 
 interface PhysicalItemWithMedia {
   id?: number;
@@ -44,7 +73,12 @@ interface PhysicalItemWithMedia {
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { format, genres, decades, editions, edition, versions, version, series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc', search, media_type, page = '1', limit = '24' } = req.query;
+    const {
+      format, genres, decades, editions, edition, versions, version,
+      case_type, case_types, has_slipcover,
+      series, director, actor, rating, sort_by = 'created_at', sort_order = 'desc',
+      search, media_type, page = '1', limit = '24',
+    } = req.query;
 
     // Start with base query - fetch physical items WITHOUT joins first
     // This ensures all items are returned, then we'll filter and attach media separately
@@ -165,6 +199,59 @@ router.get('/', async (req: Request, res: Response) => {
     // Filter by movie version tags if specified (multi-select: comma-separated tags)
     if (versions || version) {
       query = applyVersionTagFilter(query, versions || version);
+    }
+
+    // Filter by effective case_type and/or has_slipcover (consistent with facets)
+    const rawCaseTypesParam = case_types || case_type;
+    const requestedCaseTypes =
+      typeof rawCaseTypesParam === 'string'
+        ? rawCaseTypesParam.split(',').map((c) => c.trim()).filter(isValidCaseType)
+        : [];
+    const requestedSlipcover =
+      has_slipcover === 'true' || has_slipcover === '1'
+        ? true
+        : has_slipcover === 'false' || has_slipcover === '0'
+        ? false
+        : undefined;
+
+    if (requestedCaseTypes.length > 0 || requestedSlipcover !== undefined) {
+      const candidateRows = await db('physical_items')
+        .where(function () {
+          this.where('physical_items.archived', 0).orWhereNull('physical_items.archived');
+        })
+        .select(
+          'id',
+          'physical_format',
+          'edition_notes',
+          'thickness_units',
+          'width_mm',
+          'height_mm',
+          'depth_mm',
+          'case_type',
+          'has_slipcover',
+          'custom_images',
+          'custom_image_url'
+        );
+      const wantedTypes = new Set(requestedCaseTypes);
+      const matchedIds: number[] = [];
+      for (const row of candidateRows) {
+        const resolved = resolveItemDimensionsMm(row);
+        if (wantedTypes.size > 0 && !wantedTypes.has(resolved.effectiveCaseType)) continue;
+        if (requestedSlipcover !== undefined && resolved.effectiveHasSlipcover !== requestedSlipcover) continue;
+        matchedIds.push(row.id);
+      }
+      if (matchedIds.length === 0) {
+        query = query.whereRaw('1 = 0');
+      } else {
+        query = query.where(function () {
+          const CHUNK = 500;
+          for (let i = 0; i < matchedIds.length; i += CHUNK) {
+            const slice = matchedIds.slice(i, i + CHUNK);
+            if (i === 0) this.whereIn('physical_items.id', slice);
+            else this.orWhereIn('physical_items.id', slice);
+          }
+        });
+      }
     }
 
     if (director) {
@@ -710,6 +797,7 @@ router.get('/', async (req: Request, res: Response) => {
         store_links: item.store_links ? (typeof item.store_links === 'string' ? JSON.parse(item.store_links) : item.store_links) : [],
         notes: item.notes_public ? item.notes : undefined,
         thickness_units: item.thickness_units || 1,
+        ...buildCaseMetadataFields(item, parsedCustomImages, media.length),
         shelf_placement: placementByItemId.get(item.id) || null,
         media,
       };
@@ -998,6 +1086,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       store_links: physicalItem.store_links ? JSON.parse(physicalItem.store_links) : [],
       notes: physicalItem.notes_public ? physicalItem.notes : undefined,
       thickness_units: physicalItem.thickness_units || 1,
+      ...buildCaseMetadataFields(physicalItem, parsedCustomImages, media.length),
       shelf_placement: placement || null,
       media,
     };

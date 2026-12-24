@@ -276,11 +276,18 @@ export interface PhysicalItem {
   store_links?: Array<{label: string; url: string}>;
   primary_series_id?: number; // Legacy - still present but being phased out
   sort_series_id?: number; // Used for sorting by series
-  // Physical dimensions
+  // Physical dimensions & 3D case modeling
   thickness_units: number; // How many standard cases thick (default 1)
-  width_mm?: number;       // Optional precise width override
-  height_mm?: number;      // Optional precise height override
-  depth_mm?: number;       // Optional precise depth override
+  width_mm?: number | null;  // Spine thickness along shelf (X-axis) override
+  height_mm?: number | null; // Standing height (Y-axis) override
+  depth_mm?: number | null;  // Cover width / shelf depth (Z-axis) override
+  case_type?: import('../lib/casePresets').CaseType | null; // null = unconfirmed (use recommendation)
+  has_slipcover?: boolean | null; // null = unconfirmed (use recommendation)
+  effective_case_type?: import('../lib/casePresets').CaseType;
+  effective_has_slipcover?: boolean;
+  effective_width_mm?: number;
+  effective_height_mm?: number;
+  effective_depth_mm?: number;
   // Spine display colors
   spine_color?: string;        // Dominant color for spine display (e.g. '#1a3c5e')
   spine_color_accent?: string; // Text/accent color for spine display (e.g. '#e8d4a0')
@@ -308,6 +315,12 @@ export interface CreatePhysicalItemDto {
   barcode?: string | null;
   asin?: string | null;
   store_links?: Array<{label: string; url: string}>;
+  thickness_units?: number;
+  width_mm?: number | null;
+  height_mm?: number | null;
+  depth_mm?: number | null;
+  case_type?: import('../lib/casePresets').CaseType | null;
+  has_slipcover?: boolean | null;
   spine_color?: string | null;
   spine_color_accent?: string | null;
   case_color?: string | null;
@@ -463,6 +476,8 @@ export interface FilterOptions {
   decades?: string[]; // Array of decade strings like ["1990", "2000"] for multi-select
   editions?: string[]; // Array of edition tag strings for multi-select
   versions?: string[]; // Array of movie version tag strings for multi-select
+  case_types?: import('../lib/casePresets').CaseType[]; // Array of explicit/effective case types
+  has_slipcover?: boolean;
   series?: number[]; // Array of series IDs for multi-select
   director?: string;
   actor?: string;
@@ -786,6 +801,13 @@ export interface CollectionDashboardStatistics {
     shelves: ShelfUtilizationItem[];
     spinePalette?: SpinePaletteItem[];
     doubleDips?: DoubleDipItem[];
+    caseTypes?: Array<{
+      caseType: import('../lib/casePresets').CaseType;
+      label: string;
+      itemCount: number;
+      confirmedCount: number;
+    }>;
+    slipcoverCount?: number;
   };
   acquisitions: {
     itemsWithPurchaseDate: number;
@@ -835,9 +857,12 @@ export interface ShelfGroup {
   width_mm?: number;
   width_source?: ShelfWidthSource;
   depth_mm?: number;
+  height_mm?: number | null;
   sort_order: number;
   placements: ShelfPlacement[];
   used_units: number; // computed: sum of placed item thickness_units
+  used_mm?: number; // computed: sum of effectiveWidthMm + gapMm
+  capacity_mm?: number; // computed: shelf.width_mm ?? capacity_units * STANDARD_UNIT_MM
   created_at?: string;
   updated_at?: string;
 }export interface ShelfPlacement {
@@ -869,6 +894,7 @@ export interface CreateShelfDto {
   width_mm?: number;
   width_source?: ShelfWidthSource;
   depth_mm?: number;
+  height_mm?: number | null;
 }
 
 export interface BulkCreateShelvesDto {
@@ -877,6 +903,7 @@ export interface BulkCreateShelvesDto {
   width_mm?: number;
   width_source?: ShelfWidthSource;
   depth_mm?: number;
+  height_mm?: number | null;
 }
 
 export interface UpdateShelfDto {
@@ -886,6 +913,7 @@ export interface UpdateShelfDto {
   width_mm?: number;
   width_source?: ShelfWidthSource;
   depth_mm?: number;
+  height_mm?: number | null;
   sort_order?: number;
 }
 
@@ -930,6 +958,8 @@ export interface ShelfBlockFilterRules {
   media_type?: 'movie' | 'tv_season';
   formats?: string[];
   edition_tags?: string[];
+  case_types?: import('../lib/casePresets').CaseType[];
+  has_slipcover?: boolean;
   series_ids?: number[];
   has_series?: boolean;
   genre_names?: string[];
@@ -1123,12 +1153,21 @@ export interface CollectionFacetRating {
   count: number;
 }
 
+export interface CollectionFacetCaseType {
+  caseType: import('../lib/casePresets').CaseType;
+  label: string;
+  count: number;
+}
+
 export interface CollectionFacets {
   genres: CollectionFacetGenre[];
   decades: CollectionFacetDecade[];
   formats: CollectionFacetFormat[];
   editions?: CollectionFacetEdition[];
   versions?: CollectionFacetEdition[];
+  caseTypes?: CollectionFacetCaseType[];
+  slipcoverCount?: number;
+  unconfirmedCaseTypeCount?: number;
   series?: CollectionFacetSeries[];
   ratings?: CollectionFacetRating[];
 }
@@ -1153,6 +1192,59 @@ export interface CoverSearchResponse {
     amazon: 'ok' | 'empty' | 'error';
     bluray: 'ok' | 'empty' | 'error';
   };
+}
+
+export type CoverArchetype =
+  | 'angled_packshot_3d'
+  | 'flat_full_wrap'
+  | 'flat_single_side'
+  | 'flat_spine'
+  | 'overview'
+  | 'unknown';
+
+export interface CoverPoint2D {
+  x: number;
+  y: number;
+}
+
+export type CoverQuad2D = [CoverPoint2D, CoverPoint2D, CoverPoint2D, CoverPoint2D];
+
+export interface DetectedCoverFace {
+  id: string;
+  label: string;
+  corners: CoverQuad2D;
+  includeByDefault: boolean;
+}
+
+export interface CoverAnalysisResult {
+  localUrl?: string;
+  width: number;
+  height: number;
+  archetype: CoverArchetype;
+  confidence: 'high' | 'medium' | 'low';
+  score: number;
+  spineSide?: 'left' | 'right' | null;
+  hasBakedInHeader: 'bluray' | 'uhd' | null;
+  headerCutoffY: number | null;
+  trimRect: { x: number; y: number; w: number; h: number };
+  reflectionCutY: number | null;
+  faces: DetectedCoverFace[];
+  packshotVertices?: [
+    CoverPoint2D,
+    CoverPoint2D,
+    CoverPoint2D,
+    CoverPoint2D,
+    CoverPoint2D,
+    CoverPoint2D,
+  ];
+}
+
+export interface ExtractedCoverSide {
+  url: string;
+  label: string;
+  filename: string;
+  width: number;
+  height: number;
 }
 
 // =============================================

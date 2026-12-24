@@ -7,6 +7,17 @@ import { upload } from '../middleware/upload.middleware';
 import { STANDARD_UNIT_MM } from '../constants';
 import { parseCustomImagesFromRow } from '../utils/custom-images.util';
 import {
+  DEFAULT_CASE_GAP_MM,
+  isValidCaseType,
+  resolveItemDimensionsMm,
+} from '../utils/case-presets.util';
+import {
+  getLibraryGroupItems,
+  getLibrarySummary,
+  loadFirstMediaMetaForShelves,
+} from '../services/library-hydration.service';
+import { deleteThumbnailsForFile } from '../services/thumbnail.service';
+import {
   commitLayout,
   commitShelvingPlan,
   evaluateOrganization,
@@ -66,6 +77,12 @@ async function getFullLibrary() {
           'physical_items.name as physical_item_name',
           'physical_items.sort_name as physical_item_sort_name',
           'physical_items.thickness_units as physical_item_thickness_units',
+          'physical_items.width_mm as physical_item_width_mm',
+          'physical_items.height_mm as physical_item_height_mm',
+          'physical_items.depth_mm as physical_item_depth_mm',
+          'physical_items.case_type as physical_item_case_type',
+          'physical_items.has_slipcover as physical_item_has_slipcover',
+          'physical_items.edition_notes as physical_item_edition_notes',
           'physical_items.custom_image_url as physical_item_custom_image_url',
           'physical_items.custom_images as physical_item_custom_images',
           'physical_items.physical_format as physical_item_physical_format',
@@ -77,22 +94,11 @@ async function getFullLibrary() {
         .orderBy('shelf_placements.position', 'asc')
     : [];
 
-  // Also fetch cover art for each placed item (first media's cover)
-  const placedItemIds = placements.map((p: any) => p.physical_item_id);
-  const itemCovers = placedItemIds.length > 0
-    ? await db('physical_item_media')
-        .join('media', 'physical_item_media.media_id', 'media.id')
-        .whereIn('physical_item_media.physical_item_id', placedItemIds)
-        .select('physical_item_media.physical_item_id', 'media.cover_art_url')
-        .orderBy('physical_item_media.disc_number', 'asc')
-    : [];
-
-  // Build cover map (first cover per item)
+  // Fetch cover art per placed item via chunked shelf_placements JOIN (SQLite parameter-limit safe)
+  const mediaMetaMap = await loadFirstMediaMetaForShelves(shelfIds);
   const coverMap = new Map<number, string>();
-  itemCovers.forEach((ic: any) => {
-    if (!coverMap.has(ic.physical_item_id) && ic.cover_art_url) {
-      coverMap.set(ic.physical_item_id, ic.cover_art_url);
-    }
+  mediaMetaMap.forEach((meta, itemId) => {
+    if (meta.cover_art_url) coverMap.set(itemId, meta.cover_art_url);
   });
 
   // Build placement map by shelf_id
@@ -101,6 +107,27 @@ async function getFullLibrary() {
     if (!placementsByShelf.has(p.shelf_id)) {
       placementsByShelf.set(p.shelf_id, []);
     }
+    const parsedCustomImages = parseCustomImagesFromRow(
+      p.physical_item_custom_images,
+      p.physical_item_custom_image_url
+    );
+    const parsedFormat = p.physical_item_physical_format
+      ? (typeof p.physical_item_physical_format === 'string'
+          ? JSON.parse(p.physical_item_physical_format)
+          : p.physical_item_physical_format)
+      : [];
+    const resolvedDims = resolveItemDimensionsMm({
+      physical_format: parsedFormat,
+      edition_notes: p.physical_item_edition_notes,
+      thickness_units: p.physical_item_thickness_units,
+      width_mm: p.physical_item_width_mm,
+      height_mm: p.physical_item_height_mm,
+      depth_mm: p.physical_item_depth_mm,
+      case_type: p.physical_item_case_type,
+      has_slipcover: p.physical_item_has_slipcover,
+      custom_images: parsedCustomImages,
+      custom_image_url: p.physical_item_custom_image_url,
+    });
     placementsByShelf.get(p.shelf_id)!.push({
       id: p.id,
       shelf_id: p.shelf_id,
@@ -113,17 +140,24 @@ async function getFullLibrary() {
         id: p.physical_item_id,
         name: p.physical_item_name,
         sort_name: p.physical_item_sort_name,
+        edition_notes: p.physical_item_edition_notes || null,
         thickness_units: p.physical_item_thickness_units || 1,
+        width_mm: p.physical_item_width_mm ?? null,
+        height_mm: p.physical_item_height_mm ?? null,
+        depth_mm: p.physical_item_depth_mm ?? null,
+        case_type: isValidCaseType(p.physical_item_case_type) ? p.physical_item_case_type : null,
+        has_slipcover:
+          p.physical_item_has_slipcover === null || p.physical_item_has_slipcover === undefined
+            ? null
+            : Boolean(p.physical_item_has_slipcover),
+        effective_case_type: resolvedDims.effectiveCaseType,
+        effective_has_slipcover: resolvedDims.effectiveHasSlipcover,
+        effective_width_mm: resolvedDims.widthMm,
+        effective_height_mm: resolvedDims.heightMm,
+        effective_depth_mm: resolvedDims.depthMm,
         custom_image_url: p.physical_item_custom_image_url,
-        custom_images: parseCustomImagesFromRow(
-          p.physical_item_custom_images,
-          p.physical_item_custom_image_url
-        ),
-        physical_format: p.physical_item_physical_format
-          ? (typeof p.physical_item_physical_format === 'string'
-              ? JSON.parse(p.physical_item_physical_format)
-              : p.physical_item_physical_format)
-          : [],
+        custom_images: parsedCustomImages,
+        physical_format: parsedFormat,
         cover_art_url: coverMap.get(p.physical_item_id) || null,
         spine_color: p.physical_item_spine_color || null,
         spine_color_accent: p.physical_item_spine_color_accent || null,
@@ -144,10 +178,23 @@ async function getFullLibrary() {
       (sum: number, p: any) => sum + (p.physical_item?.thickness_units || 1),
       0
     );
+    const used_mm =
+      Math.round(
+        shelfPlacements.reduce(
+          (sum: number, p: any, idx: number) =>
+            sum +
+            (p.physical_item?.effective_width_mm ?? (p.physical_item?.thickness_units || 1) * STANDARD_UNIT_MM) +
+            (idx > 0 ? DEFAULT_CASE_GAP_MM : 0),
+          0
+        ) * 10
+      ) / 10;
+    const capacity_mm = s.width_mm ?? s.capacity_units * STANDARD_UNIT_MM;
     shelvesByGroup.get(s.group_id)!.push({
       ...s,
       placements: shelfPlacements,
       used_units,
+      used_mm,
+      capacity_mm,
     });
   });
 
@@ -218,6 +265,38 @@ router.put('/', authMiddleware, async (req: Request, res: Response) => {
 // =============================================
 // Shelf Groups
 // =============================================
+
+// GET /api/library/summary - Lightweight summary for scalable 3D shelf loading
+router.get('/summary', async (_req: Request, res: Response) => {
+  try {
+    const summary = await getLibrarySummary();
+    if (!summary) {
+      return res.status(404).json({ error: 'Physical library not found' });
+    }
+    res.json(summary);
+  } catch (error) {
+    console.error('Error fetching library summary:', error);
+    res.status(500).json({ error: 'Failed to fetch library summary' });
+  }
+});
+
+// GET /api/library/groups/:groupId - Compact 3D shelf items for a single group
+router.get('/groups/:groupId', async (req: Request, res: Response) => {
+  try {
+    const groupId = Number(req.params.groupId);
+    if (!Number.isInteger(groupId) || groupId <= 0) {
+      return res.status(400).json({ error: 'Invalid groupId' });
+    }
+    const data = await getLibraryGroupItems(groupId);
+    if (!data) {
+      return res.status(404).json({ error: 'Shelf group not found' });
+    }
+    res.json(data);
+  } catch (error) {
+    console.error('Error fetching library group items:', error);
+    res.status(500).json({ error: 'Failed to fetch library group items' });
+  }
+});
 
 // GET /api/library/groups
 router.get('/groups', async (_req: Request, res: Response) => {
@@ -369,7 +448,7 @@ function normalizeWidthSource(raw: unknown, hasCustomWidth: boolean): 'cases' | 
 router.post('/groups/:groupId/shelves', authMiddleware, async (req: Request, res: Response) => {
   try {
     const { groupId } = req.params;
-    const { name, display_name, capacity_units, width_mm, width_source, depth_mm } = req.body;
+    const { name, display_name, capacity_units, width_mm, width_source, depth_mm, height_mm } = req.body;
 
     if (!name || !display_name) {
       return res.status(400).json({ error: 'name and display_name are required' });
@@ -401,6 +480,7 @@ router.post('/groups/:groupId/shelves', authMiddleware, async (req: Request, res
       width_mm: computedWidthMm,
       width_source: normalizeWidthSource(width_source, hasCustomWidth),
       depth_mm: depth_mm || null,
+      height_mm: height_mm !== undefined && height_mm !== null && Number(height_mm) > 0 ? Number(height_mm) : null,
       sort_order: nextOrder,
     });
 
@@ -415,7 +495,7 @@ router.post('/groups/:groupId/shelves', authMiddleware, async (req: Request, res
         widthMm: computedWidthMm,
       },
     ]);
-    res.status(201).json({ ...shelf, placements: [], used_units: 0 });
+    res.status(201).json({ ...shelf, placements: [], used_units: 0, used_mm: 0, capacity_mm: computedWidthMm });
   } catch (error) {
     console.error('Error creating shelf:', error);
     res.status(500).json({ error: 'Failed to create shelf' });
@@ -426,7 +506,7 @@ router.post('/groups/:groupId/shelves', authMiddleware, async (req: Request, res
 router.post('/groups/:groupId/shelves/bulk', authMiddleware, async (req: Request, res: Response) => {
   try {
     const { groupId } = req.params;
-    const { count, capacity_units, width_mm, width_source, depth_mm } = req.body;
+    const { count, capacity_units, width_mm, width_source, depth_mm, height_mm } = req.body;
 
     const shelfCount = parseInt(count);
     if (!Number.isInteger(shelfCount) || shelfCount < 1 || shelfCount > 50) {
@@ -479,11 +559,12 @@ router.post('/groups/:groupId/shelves/bulk', authMiddleware, async (req: Request
           width_mm: computedWidthMm,
           width_source: widthSource,
           depth_mm: depth_mm || null,
+          height_mm: height_mm !== undefined && height_mm !== null && Number(height_mm) > 0 ? Number(height_mm) : null,
           sort_order: nextSortOrder,
         });
 
         const shelf = await trx('shelves').where('id', id).first();
-        inserted.push({ ...shelf, placements: [], used_units: 0 });
+        inserted.push({ ...shelf, placements: [], used_units: 0, used_mm: 0, capacity_mm: computedWidthMm });
         nextShelfNumber++;
         nextSortOrder++;
       }
@@ -538,7 +619,7 @@ router.put('/shelves/reorder', authMiddleware, async (req: Request, res: Respons
 router.put('/shelves/:id', authMiddleware, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, display_name, capacity_units, width_mm, width_source, depth_mm, sort_order } = req.body;
+    const { name, display_name, capacity_units, width_mm, width_source, depth_mm, height_mm, sort_order } = req.body;
 
     const existing = await db('shelves').where('id', id).first();
     if (!existing) {
@@ -560,6 +641,10 @@ router.put('/shelves/:id', authMiddleware, async (req: Request, res: Response) =
       updateData.width_source = width_source;
     }
     if (depth_mm !== undefined) updateData.depth_mm = depth_mm;
+    if (height_mm !== undefined) {
+      updateData.height_mm =
+        height_mm !== null && Number(height_mm) > 0 ? Number(height_mm) : null;
+    }
     if (sort_order !== undefined) updateData.sort_order = sort_order;
 
     await db('shelves').where('id', id).update(updateData);
@@ -1242,6 +1327,7 @@ router.delete('/photos/:id', authMiddleware, async (req: Request, res: Response)
       if (filePath.startsWith(path.resolve(UPLOAD_DIR) + path.sep) && fs.existsSync(filePath)) {
         try {
           fs.unlinkSync(filePath);
+          deleteThumbnailsForFile(filename);
         } catch (unlinkError) {
           console.warn('Could not delete shelf photo file:', unlinkError);
         }

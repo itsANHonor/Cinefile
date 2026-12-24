@@ -2,6 +2,17 @@ import { Router, Request, Response } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware';
 import { tmdbService } from '../services/tmdb.service';
 import { coverScraperService } from '../services/cover-scraper.service';
+import {
+  getBulkArtworkJobMeta,
+  startBulkArtworkBackfill,
+} from '../services/bulk-artwork.service';
+import {
+  analyzeCoverImage,
+  extractRectifiedSides,
+} from '../services/packshot-analyzer.service';
+import { extractSpineColors } from '../services/color.service';
+import { parseBarcodeProduct } from '../services/barcode-parser.service';
+import { jobTracker } from '../services/job-tracker.service';
 
 const router = Router();
 
@@ -606,6 +617,215 @@ router.post('/covers/download', async (req: Request, res: Response) => {
     console.error('Error downloading remote cover:', error);
     res.status(400).json({ error: error.message || 'Failed to download cover image' });
   }
+});
+
+/**
+ * POST /api/search/covers/release-bundle
+ * Extract multi-side package artwork bundle (Front, Back, Spine, Slipcover, etc.)
+ */
+router.post('/covers/release-bundle', async (req: Request, res: Response) => {
+  try {
+    const { url } = req.body;
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return res.status(400).json({ error: 'Release URL or ASIN is required' });
+    }
+    const bundle = await coverScraperService.extractReleaseBundle(url.trim());
+    res.json(bundle);
+  } catch (error: any) {
+    console.error('Error extracting release cover bundle:', error);
+    res.status(400).json({ error: error.message || 'Failed to extract release bundle' });
+  }
+});
+
+/**
+ * POST /api/search/covers/parse-release
+ * Given a scraped physical release (title, subtitle, productUrl, asin, source),
+ * parse clean formats/edition tags via barcode-parser and look up top TMDb movie/TV matches
+ * so the "Search for items" Add flow can pre-populate a complete physical item.
+ */
+router.post('/covers/parse-release', async (req: Request, res: Response) => {
+  try {
+    const { title, subtitle, productUrl, asin, source } = req.body || {};
+    if (!title || typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ error: 'title is required' });
+    }
+
+    const combinedTitle = [title.trim(), typeof subtitle === 'string' ? subtitle.trim() : '']
+      .filter(Boolean)
+      .join(' ');
+    const parsed = parseBarcodeProduct({ title: combinedTitle });
+
+    const query = parsed.cleanedQuery || title.trim();
+    const tmdbMatches: Array<{
+      id: number;
+      title: string;
+      media_type: 'movie' | 'tv';
+      release_date: string;
+      poster_url: string | null;
+      overview: string;
+      vote_average: number;
+    }> = [];
+
+    try {
+      if (parsed.mediaTypeHint === 'tv') {
+        const tvRes = await tmdbService.searchTV(query, 1);
+        for (const tv of (tvRes.results || []).slice(0, 5)) {
+          tmdbMatches.push({
+            id: tv.id,
+            title: tv.name,
+            media_type: 'tv',
+            release_date: tv.first_air_date || '',
+            poster_url: tmdbService.getImageUrl(tv.poster_path),
+            overview: tv.overview || '',
+            vote_average: tv.vote_average || 0,
+          });
+        }
+      } else {
+        const movieRes = await tmdbService.searchMovies(query, 1);
+        for (const m of (movieRes.results || []).slice(0, 5)) {
+          tmdbMatches.push({
+            id: m.id,
+            title: m.title,
+            media_type: 'movie',
+            release_date: m.release_date || '',
+            poster_url: tmdbService.getImageUrl(m.poster_path),
+            overview: m.overview || '',
+            vote_average: m.vote_average || 0,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: user can still refine or pick manually
+    }
+
+    res.json({
+      parsed,
+      tmdbMatches,
+      storeLink:
+        typeof productUrl === 'string' && productUrl.trim()
+          ? {
+              label:
+                source === 'amazon'
+                  ? 'Amazon'
+                  : source === 'bluray'
+                    ? 'Blu-ray.com'
+                    : 'Store',
+              url: productUrl.trim(),
+            }
+          : null,
+      asin: typeof asin === 'string' && asin.trim() ? asin.trim().toUpperCase() : null,
+    });
+  } catch (error: any) {
+    console.error('Error parsing physical release:', error);
+    res.status(500).json({ error: error.message || 'Failed to parse release' });
+  }
+});
+
+/**
+ * POST /api/search/covers/analyze
+ * Analyze a local or remote cover image using local CV to detect 3D angled packshots,
+ * flat full-wrap scans, floor reflections, and baked-in Blu-ray/4K top headers.
+ */
+router.post('/covers/analyze', async (req: Request, res: Response) => {
+  try {
+    const { url } = req.body || {};
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return res.status(400).json({ error: 'Image URL is required' });
+    }
+    const analysis = await analyzeCoverImage(url.trim());
+    res.json(analysis);
+  } catch (error: any) {
+    console.error('Error analyzing cover image:', error);
+    res.status(400).json({ error: error.message || 'Failed to analyze cover image' });
+  }
+});
+
+/**
+ * POST /api/search/covers/extract-sides
+ * Rectify one or more user-confirmed face quads from a full-resolution cover image
+ * using server-side projective homography and save them locally to /uploads.
+ */
+router.post('/covers/extract-sides', async (req: Request, res: Response) => {
+  try {
+    const { sourceUrl, faces, itemName } = req.body || {};
+    if (!sourceUrl || typeof sourceUrl !== 'string' || !sourceUrl.trim()) {
+      return res.status(400).json({ error: 'sourceUrl is required' });
+    }
+    if (!Array.isArray(faces) || faces.length === 0) {
+      return res.status(400).json({ error: 'faces must be a non-empty array' });
+    }
+    const images = await extractRectifiedSides(sourceUrl.trim(), faces);
+    let spineColors: { dominant: string; accent: string } | null = null;
+    const front = images.find((img) => img.label.toLowerCase() === 'front');
+    if (front) {
+      try {
+        spineColors = await extractSpineColors(front.url, typeof itemName === 'string' ? itemName : 'Item');
+      } catch {
+        spineColors = null;
+      }
+    }
+    res.json({ images, spineColors });
+  } catch (error: any) {
+    console.error('Error extracting rectified cover sides:', error);
+    res.status(400).json({ error: error.message || 'Failed to extract cover sides' });
+  }
+});
+
+/**
+ * POST /api/search/covers/download-bundle
+ * Download multiple selected package-art sides in parallel and pre-warm shelf thumbnails.
+ */
+router.post('/covers/download-bundle', async (req: Request, res: Response) => {
+  try {
+    const { images } = req.body;
+    if (!Array.isArray(images) || images.length === 0) {
+      return res.status(400).json({ error: 'images must be a non-empty array' });
+    }
+    const valid = images.filter(
+      (img: any) => typeof img?.url === 'string' && img.url.trim().length > 0
+    );
+    if (valid.length === 0) {
+      return res.status(400).json({ error: 'No valid image URLs provided' });
+    }
+    const saved = await coverScraperService.downloadCoverBundle(valid);
+    res.json({ images: saved });
+  } catch (error: any) {
+    console.error('Error downloading cover bundle:', error);
+    res.status(400).json({ error: error.message || 'Failed to download cover bundle' });
+  }
+});
+
+/**
+ * POST /api/search/covers/bulk-backfill
+ * Start a throttled, non-destructive bulk package-art backfill job.
+ */
+router.post('/covers/bulk-backfill', async (req: Request, res: Response) => {
+  try {
+    const { itemIds, delayMs } = req.body || {};
+    const parsedIds = Array.isArray(itemIds)
+      ? itemIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : undefined;
+    const result = await startBulkArtworkBackfill({
+      itemIds: parsedIds,
+      delayMs: typeof delayMs === 'number' ? delayMs : undefined,
+    });
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error starting bulk artwork backfill:', error);
+    res.status(500).json({ error: error.message || 'Failed to start artwork backfill' });
+  }
+});
+
+router.get('/covers/bulk-backfill/:jobId', (req: Request, res: Response) => {
+  const state = jobTracker.getJob(req.params.jobId);
+  if (!state) return res.status(404).json({ error: 'Job not found' });
+  const meta = getBulkArtworkJobMeta(req.params.jobId);
+  res.json({ ...state, meta: meta || null });
+});
+
+router.post('/covers/bulk-backfill/:jobId/cancel', (req: Request, res: Response) => {
+  const cancelled = jobTracker.cancelJob(req.params.jobId);
+  res.json({ cancelled });
 });
 
 export default router;

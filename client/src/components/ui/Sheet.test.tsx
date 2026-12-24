@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Sheet } from './Sheet';
 
@@ -80,6 +81,36 @@ describe('Sheet', () => {
     const footerButton = screen.getByRole('button', { name: 'Save changes' });
     expect(footerButton.parentElement).toHaveClass('border-t');
     expect(footerButton.parentElement).not.toHaveClass('custom-body-class');
+  });
+
+  it('keeps focus on an input when parent re-renders with a new inline onClose', async () => {
+    const user = userEvent.setup();
+
+    function ControlledSheet() {
+      const [isOpen, setIsOpen] = useState(true);
+      const [reason, setReason] = useState('');
+      return (
+        <Sheet isOpen={isOpen} onClose={() => setIsOpen(false)} title="Archive Physical Item">
+          <input
+            aria-label="Archive Reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </Sheet>
+      );
+    }
+
+    render(<ControlledSheet />);
+    const input = screen.getByLabelText('Archive Reason');
+    await user.click(input);
+    await user.type(input, 'Sold');
+
+    await waitFor(() => {
+      expect(input).toHaveValue('Sold');
+    });
+    // Wait a frame so any mistakenly queued requestAnimationFrame focus reset would have fired.
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    expect(input).toHaveFocus();
   });
 
   it('compensates body paddingRight when locking scroll removes a visible scrollbar', () => {

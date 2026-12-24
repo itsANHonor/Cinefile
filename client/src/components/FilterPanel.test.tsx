@@ -12,6 +12,8 @@ const defaultParams: CollectionParams = {
   decades: [],
   editions: [],
   versions: [],
+  caseTypes: [],
+  hasSlipcover: undefined,
   series: [],
   director: '',
   actor: '',

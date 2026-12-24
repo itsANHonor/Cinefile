@@ -16,6 +16,8 @@ export interface CollectionToolbarProps {
   availableDecades: string[];
   availableEditions?: Array<{ tag: string; count?: number }>;
   availableVersions?: Array<{ tag: string; count?: number }>;
+  availableCaseTypes?: Array<{ caseType: string; label: string; count?: number }>;
+  slipcoverCount?: number;
   availableSeries?: Array<{ id: number; name: string; count?: number }>;
   availableRatings?: Array<{ rating: number; count?: number }>;
   resultCount?: number;
@@ -52,6 +54,8 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
   availableDecades,
   availableEditions = [],
   availableVersions = [],
+  availableCaseTypes = [],
+  slipcoverCount,
   availableSeries = [],
   availableRatings = [],
   resultCount,
@@ -64,6 +68,8 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
 
   const selectedEditions = params.editions ?? [];
   const selectedVersions = params.versions ?? [];
+  const selectedCaseTypes = params.caseTypes ?? [];
+  const hasSlipcover = params.hasSlipcover;
   const selectedSeries = params.series ?? [];
   const selectedRatings = params.ratings ?? [];
 
@@ -73,6 +79,8 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
     selectedDecades: params.decades,
     selectedEditions,
     selectedVersions,
+    selectedCaseTypes,
+    hasSlipcover,
     selectedSeries,
     director: params.director,
     actor: params.actor,
@@ -340,6 +348,28 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
               }
             />
           ))}
+          {selectedCaseTypes.map((ct) => {
+            const label =
+              availableCaseTypes.find((c) => c.caseType === ct)?.label || ct;
+            return (
+              <Chip
+                key={`case-${ct}`}
+                label={`Case: ${label}`}
+                onRemove={() =>
+                  setParams({
+                    caseTypes: selectedCaseTypes.filter((c) => c !== ct),
+                  })
+                }
+              />
+            );
+          })}
+          {hasSlipcover !== undefined && (
+            <Chip
+              key="has-slipcover"
+              label={hasSlipcover ? 'Slipcover' : 'No Slipcover'}
+              onRemove={() => setParams({ hasSlipcover: undefined })}
+            />
+          )}
           {selectedSeries.map((id) => (
             <Chip
               key={`series-${id}`}
@@ -380,12 +410,16 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
         selectedDecades={params.decades}
         selectedEditions={selectedEditions}
         selectedVersions={selectedVersions}
+        selectedCaseTypes={selectedCaseTypes}
+        hasSlipcover={hasSlipcover}
         selectedSeries={selectedSeries}
         selectedRatings={selectedRatings}
         availableGenres={availableGenres}
         availableDecades={availableDecades}
         availableEditions={availableEditions}
         availableVersions={availableVersions}
+        availableCaseTypes={availableCaseTypes}
+        slipcoverCount={slipcoverCount}
         availableSeries={availableSeries}
         availableRatings={availableRatings}
         mediaType={params.type}
@@ -399,6 +433,8 @@ const CollectionToolbar: React.FC<CollectionToolbarProps> = ({
         onDecadesChange={(decades) => setParams({ decades })}
         onEditionsChange={(editions) => setParams({ editions })}
         onVersionsChange={(versions) => setParams({ versions })}
+        onCaseTypesChange={(caseTypes) => setParams({ caseTypes: caseTypes as any })}
+        onHasSlipcoverChange={(hasSlipcover) => setParams({ hasSlipcover })}
         onSeriesChange={(series) => setParams({ series })}
         onRatingsChange={(ratings) => setParams({ ratings })}
         onMediaTypeChange={(type) => setParams({ type })}

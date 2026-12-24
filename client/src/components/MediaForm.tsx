@@ -7,18 +7,35 @@ import { useToast } from '../context/ToastContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useFacets, resetFacetsCache } from '../hooks/useFacets';
 import MediaSearchPanel from './MediaSearchPanel';
+import PhysicalItemSearchPanel, {
+  SelectedPhysicalReleasePayload,
+} from './PhysicalItemSearchPanel';
 import { BarcodeScanPanel, BarcodeScanStage } from './BarcodeScanModal';
 import StoreLinkManager from './StoreLinkManager';
 import MediaEditModal from './MediaEditModal';
 import FormatSelector from './FormatSelector';
 import PosterSelector, { PosterMovieOption } from './PosterSelector';
+import PerspectiveCropModal from './PerspectiveCropModal';
 import EditionTagInput from './EditionTagInput';
 import { PRESET_EDITION_TAGS, parseEditionTags } from '../lib/editionTags';
 import { formatCoverSearchQuery, generatePhysicalItemName } from '../lib/tvNaming';
 import { DEFAULT_SPINE_COLOR, defaultCaseColor, findSpinePhoto, getContrastColor } from '../lib/spineColors';
+import {
+  CASE_PRESETS,
+  CASE_PRESET_CATEGORIES,
+  CaseType,
+  DimensionUnit,
+  mmToUnit,
+  recommendCaseType,
+  resolveItemDimensionsMm,
+  stripRedundantPackagingTags,
+  unitToMm,
+} from '../lib/casePresets';
 import { detectBarcode } from '../lib/identifiers';
 import { Sheet } from './ui/Sheet';
 import { Button } from './ui/Button';
+
+const LazyCase3DInspector = React.lazy(() => import('./library3d/Case3DInspector'));
 
 interface MediaFormProps {
   isOpen: boolean;
@@ -87,7 +104,7 @@ function normalizeInitialCustomImages(item?: PhysicalItem | null): CustomImage[]
 const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBatchSuccess, editItem, onDelete }) => {
 
   const [showSearch, setShowSearch] = useState(false);
-  const [addMode, setAddMode] = useState<'search' | 'barcode'>('search');
+  const [addMode, setAddMode] = useState<'search' | 'items' | 'barcode'>('search');
   const [barcodeStage, setBarcodeStage] = useState<BarcodeScanStage>('capture');
   const [isBarcodeBusy, setIsBarcodeBusy] = useState(false);
   const [showMediaEditModal, setShowMediaEditModal] = useState(false);
@@ -104,6 +121,11 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
   
   // Poster selection state
   const [showPosterSelector, setShowPosterSelector] = useState(false);
+  const [splitPhotoTarget, setSplitPhotoTarget] = useState<{
+    index: number;
+    url: string;
+    label: string;
+  } | null>(null);
   const [customImages, setCustomImages] = useState<CustomImage[]>([]);
   const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
   const [activeFormTab, setActiveFormTab] = useState<FormTabId>('details');
@@ -141,6 +163,8 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
     width_mm: undefined as number | undefined,
     height_mm: undefined as number | undefined,
     depth_mm: undefined as number | undefined,
+    case_type: null as CaseType | null,
+    has_slipcover: null as boolean | null,
     spine_color: '',
     spine_color_accent: '',
     case_color: '',
@@ -149,6 +173,8 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
     sort_series_id: undefined as number | undefined, // Used for sorting
   });
   const [showDimensions, setShowDimensions] = useState(false);
+  const [dimensionUnit, setDimensionUnit] = useState<DimensionUnit>('mm');
+  const [dismissedRedundantTagsKey, setDismissedRedundantTagsKey] = useState<string>('');
   const [showSortName, setShowSortName] = useState(false);
   const [isAutoDetectingColors, setIsAutoDetectingColors] = useState(false);
   const [availableSeries, setAvailableSeries] = useState<Series[]>([]);
@@ -211,9 +237,14 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
         barcode: editItem.barcode || '',
         asin: editItem.asin || '',
         thickness_units: editItem.thickness_units || 1,
-        width_mm: editItem.width_mm,
-        height_mm: editItem.height_mm,
-        depth_mm: editItem.depth_mm,
+        width_mm: editItem.width_mm ?? undefined,
+        height_mm: editItem.height_mm ?? undefined,
+        depth_mm: editItem.depth_mm ?? undefined,
+        case_type: (editItem.case_type as CaseType | null) ?? null,
+        has_slipcover:
+          editItem.has_slipcover === null || editItem.has_slipcover === undefined
+            ? null
+            : Boolean(editItem.has_slipcover),
         spine_color: editItem.spine_color || '',
         spine_color_accent: editItem.spine_color_accent || '',
         case_color: editItem.case_color || '',
@@ -223,9 +254,13 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
       });
       
       setShowSortName(false);
-      // Auto-expand dimensions if any are set
-      if (editItem.width_mm || editItem.height_mm || editItem.depth_mm) {
+      setDismissedRedundantTagsKey('');
+      // Auto-expand dimensions if any custom values are set OR if confirmed case type is variable-size
+      const initialPreset = editItem.case_type ? CASE_PRESETS[editItem.case_type as CaseType] : undefined;
+      if (editItem.width_mm || editItem.height_mm || editItem.depth_mm || initialPreset?.variableSize) {
         setShowDimensions(true);
+      } else {
+        setShowDimensions(false);
       }
       
       // Convert existing media to MovieWithFormats format for display
@@ -305,6 +340,8 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
         width_mm: undefined,
         height_mm: undefined,
         depth_mm: undefined,
+        case_type: null,
+        has_slipcover: null,
         spine_color: '',
         spine_color_accent: '',
         case_color: '',
@@ -313,6 +350,7 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
         sort_series_id: undefined,
       });
       setShowDimensions(false);
+      setDismissedRedundantTagsKey('');
       setShowSortName(false);
       setCustomImages([]);
       setPreviewPhotoIndex(0);
@@ -321,6 +359,81 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
       setStoreLinks([]);
     }
   }, [editItem, isOpen]);
+
+  const handlePhysicalReleaseSelected = async (payload: SelectedPhysicalReleasePayload) => {
+    const { tmdbMatch, itemName, formats, editionNotes, asin, storeLink, images } = payload;
+    let details: any = {
+      id: tmdbMatch.id,
+      title: tmdbMatch.title,
+      overview: tmdbMatch.overview,
+      synopsis: tmdbMatch.overview,
+      release_date: tmdbMatch.release_date,
+      poster_url: tmdbMatch.poster_url,
+      cover_art_url: tmdbMatch.poster_url,
+    };
+
+    try {
+      if (tmdbMatch.media_type === 'tv') {
+        const tvDetails = await apiService.getTVDetails(tmdbMatch.id);
+        details = {
+          ...details,
+          ...tvDetails,
+          title: tvDetails.name || tmdbMatch.title,
+          poster_url: tvDetails.poster_url || tmdbMatch.poster_url,
+          cover_art_url: tvDetails.poster_url || tmdbMatch.poster_url,
+          synopsis: tvDetails.overview || tmdbMatch.overview,
+        };
+      } else {
+        const movieDetails = await apiService.getMovieDetails(tmdbMatch.id);
+        details = {
+          ...details,
+          ...movieDetails,
+          poster_url: movieDetails.poster_url || tmdbMatch.poster_url,
+          cover_art_url: movieDetails.poster_url || tmdbMatch.poster_url,
+          synopsis: movieDetails.overview || tmdbMatch.overview,
+        };
+      }
+    } catch {
+      // Proceed with basic TMDb match details
+    }
+
+    const movieEntry: MovieWithFormats = {
+      movie: {
+        id: tmdbMatch.id,
+        title: details.title || tmdbMatch.title,
+        overview: details.synopsis || tmdbMatch.overview || '',
+        poster_path: null,
+        release_date: details.release_date || tmdbMatch.release_date || '',
+        vote_average: 0,
+        vote_count: 0,
+      },
+      formats: formats.length > 0 ? formats : ['Blu-ray'],
+      details,
+      media_type: tmdbMatch.media_type === 'tv' ? 'tv_season' : 'movie',
+    };
+
+    setSelectedMovies([movieEntry]);
+    if (images.length > 0) {
+      setCustomImages(images);
+      setPreviewPhotoIndex(0);
+    }
+    if (storeLink) {
+      setStoreLinks([storeLink]);
+    }
+    setFormData((prev) => ({
+      ...prev,
+      name: itemName,
+      edition_notes: editionNotes,
+      asin: asin || prev.asin,
+      custom_image_url: images[0]?.url || prev.custom_image_url,
+    }));
+    setShowSearch(false);
+    setAddMode('search');
+    toast({
+      message: `Loaded "${itemName}" — review details and click Save.`,
+      type: 'success',
+    });
+  };
 
   const handleUnifiedSearchSelect = async (result: UnifiedSearchResult, formats: string[], versionNotes?: string) => {
     try {
@@ -711,6 +824,30 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
     setShowPosterSelector(false);
   };
 
+  const handleBundleSelected = (images: Array<{ url: string; label: string }>) => {
+    if (images.length === 0) return;
+    setCustomImages((prev) => {
+      const seenUrls = new Set(prev.map((img) => img.url));
+      const next = [...prev];
+      for (const incoming of images) {
+        if (!incoming.url || seenUrls.has(incoming.url)) continue;
+        seenUrls.add(incoming.url);
+        next.push({ url: incoming.url, label: incoming.label });
+      }
+      setFormData((f) => ({
+        ...f,
+        custom_image_url: next[0]?.url || f.custom_image_url,
+      }));
+      setPreviewPhotoIndex(Math.max(0, next.length - 1));
+      return next;
+    });
+    setShowPosterSelector(false);
+    toast({
+      message: `Imported ${images.length} package ${images.length === 1 ? 'photo' : 'photos'}.`,
+      type: 'success',
+    });
+  };
+
   const handleAsinExtracted = (extractedAsin: string) => {
     setFormData((prev) => {
       if (prev.asin.trim()) return prev;
@@ -996,6 +1133,8 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
           width_mm: formData.width_mm || null,
           height_mm: formData.height_mm || null,
           depth_mm: formData.depth_mm || null,
+          case_type: formData.case_type,
+          has_slipcover: formData.has_slipcover,
           spine_color: formData.spine_color || null,
           spine_color_accent: formData.spine_color_accent || null,
           case_color: formData.case_color || null,
@@ -1150,6 +1289,8 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
           width_mm: formData.width_mm || undefined,
           height_mm: formData.height_mm || undefined,
           depth_mm: formData.depth_mm || undefined,
+          case_type: formData.case_type,
+          has_slipcover: formData.has_slipcover,
           store_links: storeLinks,
           sort_series_id: formData.sort_series_id,
           media_primary_series_id: formData.media_primary_series_id,
@@ -1185,9 +1326,13 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
   // stacking a second modal on top.
   const hasItemContent = Boolean(editItem) || selectedMovies.length > 0;
   const showSearchStep = showSearch || !hasItemContent;
+  const showItemsPanel = !editItem && !hasItemContent && addMode === 'items';
   const showBarcodePanel = !editItem && !hasItemContent && addMode === 'barcode';
   const showAddMethodTabs =
-    !editItem && showSearchStep && !hasItemContent && (addMode === 'search' || barcodeStage === 'capture');
+    !editItem &&
+    showSearchStep &&
+    !hasItemContent &&
+    (addMode === 'search' || addMode === 'items' || barcodeStage === 'capture');
 
   return (
     <>
@@ -1222,7 +1367,7 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
               </div>
               {showAddMethodTabs && (
                 <div
-                  className="mt-4 flex gap-6"
+                  className="mt-4 flex flex-wrap gap-6"
                   role="tablist"
                   aria-label="Add method"
                 >
@@ -1241,7 +1386,24 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
                     <svg className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
-                    <span>Search</span>
+                    <span>Search for titles</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="add-mode-tab-items"
+                    aria-selected={addMode === 'items'}
+                    onClick={() => setAddMode('items')}
+                    className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                      addMode === 'items'
+                        ? 'border-primary-600 font-semibold text-primary-600 dark:border-primary-400 dark:text-primary-400'
+                        : 'border-transparent font-medium text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <svg className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                    </svg>
+                    <span>Search for items</span>
                   </button>
                   <button
                     type="button"
@@ -1258,13 +1420,13 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
                     <svg className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5v14M7 5v14M11 5v14M15 5v14M17 5v14M21 5v14" />
                     </svg>
-                    <span>Scan barcodes</span>
+                    <span>Search by barcode</span>
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Body: barcode scanner, media search step, or the item details form */}
+            {/* Body: barcode scanner, physical item search, title search step, or item details form */}
             {showBarcodePanel ? (
               <BarcodeScanPanel
                 isActive={isOpen && showBarcodePanel}
@@ -1280,6 +1442,13 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
                 onStageChange={setBarcodeStage}
                 showQuotaInline
               />
+            ) : showItemsPanel ? (
+              <div className="min-h-0 flex-1 overflow-y-auto p-6">
+                <PhysicalItemSearchPanel
+                  onComplete={handlePhysicalReleaseSelected}
+                  onCancel={handleFormClose}
+                />
+              </div>
             ) : showSearchStep ? (
               <div className="min-h-0 flex-1 overflow-y-auto p-6">
                 <MediaSearchPanel
@@ -1611,6 +1780,20 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
 
                               <div className="flex flex-col items-end gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSplitPhotoTarget({
+                                        index: idx,
+                                        url: photo.url,
+                                        label: photo.label || (isPrimary ? 'Front' : 'Back'),
+                                      })
+                                    }
+                                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
+                                    title="Split angled 3D packshot / full-wrap scan or rectify corners into flat sides"
+                                  >
+                                    Split / Rectify
+                                  </button>
                                   {!isPrimary && (
                                     <button
                                       type="button"
@@ -2053,73 +2236,324 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
                     </p>
                   </div>
 
-                  {/* Custom Dimensions (collapsible) */}
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowDimensions(!showDimensions)}
-                      className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
-                    >
-                      <svg
-                        className={`w-4 h-4 transition-transform ${showDimensions ? 'rotate-90' : ''}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                      </svg>
-                      Custom Dimensions
-                      {(formData.width_mm || formData.height_mm || formData.depth_mm) && (
-                        <span className="text-xs text-primary-600 dark:text-primary-400">(set)</span>
-                      )}
-                    </button>
-                    {showDimensions && (
-                      <div className="mt-3 grid grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
-                            Width (mm)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.1"
-                            value={formData.width_mm ?? ''}
-                            onChange={(e) => setFormData({ ...formData, width_mm: e.target.value ? parseFloat(e.target.value) : undefined })}
-                            placeholder="Auto"
-                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                          />
+                  {/* Case Type (explicit with Recommended inference) & Slipcover */}
+                  {(() => {
+                    const allItemFormats = Array.from(
+                      new Set(selectedMovies.flatMap((m) => m.formats ?? []))
+                    );
+                    const rec = recommendCaseType({
+                      physical_format: allItemFormats,
+                      edition_notes: formData.edition_notes,
+                      thickness_units: formData.thickness_units,
+                      width_mm: formData.width_mm,
+                      height_mm: formData.height_mm,
+                      depth_mm: formData.depth_mm,
+                      custom_images: customImages,
+                      media_count: selectedMovies.length || 1,
+                    });
+                    const resolved = resolveItemDimensionsMm({
+                      physical_format: allItemFormats,
+                      edition_notes: formData.edition_notes,
+                      thickness_units: formData.thickness_units,
+                      width_mm: formData.width_mm,
+                      height_mm: formData.height_mm,
+                      depth_mm: formData.depth_mm,
+                      case_type: formData.case_type,
+                      has_slipcover: formData.has_slipcover,
+                      custom_images: customImages,
+                      media_count: selectedMovies.length || 1,
+                    });
+                    const activePreset = CASE_PRESETS[resolved.effectiveCaseType];
+                    const recPreset = CASE_PRESETS[rec.caseType];
+                    const isConfirmed = Boolean(formData.case_type);
+                    const redundantKey = `${editItem?.id ?? 'new'}:${rec.redundantTags.join('|')}`;
+                    const showTagCleanup =
+                      isConfirmed &&
+                      rec.redundantTags.length > 0 &&
+                      dismissedRedundantTagsKey !== redundantKey;
+                    const unitLabel = dimensionUnit;
+                    const toDisplay = (mm?: number | null) =>
+                      mm != null ? String(mmToUnit(mm, dimensionUnit)) : '';
+                    const handleDimChange = (
+                      field: 'width_mm' | 'height_mm' | 'depth_mm',
+                      raw: string
+                    ) => {
+                      if (!raw.trim()) {
+                        setFormData({ ...formData, [field]: undefined });
+                        return;
+                      }
+                      const parsed = parseFloat(raw);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        setFormData({ ...formData, [field]: unitToMm(parsed, dimensionUnit) });
+                      }
+                    };
+
+                    return (
+                      <div className="space-y-4">
+                        <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 p-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label
+                              htmlFor="media-form-case-type"
+                              className="text-sm font-medium text-gray-800 dark:text-gray-200"
+                            >
+                              Case Type & Packaging
+                            </label>
+                            {isConfirmed ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-900/40 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
+                                Confirmed
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                                Recommended: {recPreset.shortLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              id="media-form-case-type"
+                              aria-label="Case Type"
+                              value={formData.case_type ?? rec.caseType}
+                              onChange={(e) => {
+                                const nextType = e.target.value as CaseType;
+                                const nextPreset = CASE_PRESETS[nextType];
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  case_type: nextType,
+                                  has_slipcover: nextPreset.supportsSlipcover
+                                    ? prev.has_slipcover ?? rec.hasSlipcover
+                                    : false,
+                                }));
+                                if (nextPreset.variableSize) {
+                                  setShowDimensions(true);
+                                }
+                              }}
+                              className="flex-1 min-w-[200px] px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                            >
+                              {CASE_PRESET_CATEGORIES.map((cat) => (
+                                <optgroup key={cat.key} label={cat.label}>
+                                  {Object.values(CASE_PRESETS)
+                                    .filter((p) => p.category === cat.key)
+                                    .map((preset) => (
+                                      <option key={preset.key} value={preset.key}>
+                                        {preset.label}
+                                        {preset.key === rec.caseType && !isConfirmed ? ' (Recommended)' : ''}
+                                      </option>
+                                    ))}
+                                </optgroup>
+                              ))}
+                            </select>
+
+                            {!isConfirmed && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    case_type: rec.caseType,
+                                    has_slipcover: recPreset.supportsSlipcover ? rec.hasSlipcover : false,
+                                  }));
+                                  if (recPreset.variableSize) {
+                                    setShowDimensions(true);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-lg bg-primary-600 hover:bg-primary-700 text-white text-xs font-medium transition-colors"
+                              >
+                                Confirm
+                              </button>
+                            )}
+                          </div>
+
+                          {!isConfirmed && rec.reasons.length > 0 && (
+                            <p className="text-xs text-gray-600 dark:text-gray-400">
+                              Recommended from: {rec.reasons.join(' · ')}.
+                            </p>
+                          )}
+
+                          {activePreset.supportsSlipcover && (
+                            <label className="inline-flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  formData.has_slipcover !== null
+                                    ? formData.has_slipcover
+                                    : rec.hasSlipcover
+                                }
+                                onChange={(e) =>
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    case_type: prev.case_type ?? rec.caseType,
+                                    has_slipcover: e.target.checked,
+                                  }))
+                                }
+                                className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                              />
+                              <span>
+                                Has Slipcover
+                                <span className="ml-1 text-gray-500 dark:text-gray-400">
+                                  (+1.6mm W / +2.0mm H / +1.5mm D)
+                                </span>
+                              </span>
+                            </label>
+                          )}
+
+                          {showTagCleanup && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                              <span>
+                                Remove redundant packaging{' '}
+                                {rec.redundantTags.length === 1 ? 'tag' : 'tags'}{' '}
+                                <strong>{rec.redundantTags.join(', ')}</strong> now that Case Type is declared?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextNotes = stripRedundantPackagingTags(
+                                      formData.edition_notes,
+                                      rec.redundantTags
+                                    );
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      edition_notes: nextNotes || '',
+                                    }));
+                                  }}
+                                  className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-medium"
+                                >
+                                  Remove tag{rec.redundantTags.length === 1 ? '' : 's'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDismissedRedundantTagsKey(redundantKey)}
+                                  className="px-2 py-1 rounded border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                >
+                                  Keep
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
+
+                        {/* Custom Dimensions (auto-expanded for variable box sets/digipaks) */}
                         <div>
-                          <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
-                            Height (mm)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.1"
-                            value={formData.height_mm ?? ''}
-                            onChange={(e) => setFormData({ ...formData, height_mm: e.target.value ? parseFloat(e.target.value) : undefined })}
-                            placeholder="Auto"
-                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                          />
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowDimensions(!showDimensions)}
+                              className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                            >
+                              <svg
+                                className={`w-4 h-4 transition-transform ${showDimensions ? 'rotate-90' : ''}`}
+                                fill="none"
+                                stroke="currentColor"
+                                viewBox="0 0 24 24"
+                              >
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                              </svg>
+                              Custom Dimensions
+                              {(formData.width_mm || formData.height_mm || formData.depth_mm) && (
+                                <span className="text-xs text-primary-600 dark:text-primary-400">(override set)</span>
+                              )}
+                              {!formData.width_mm && !formData.height_mm && !formData.depth_mm && (
+                                <span className="text-xs text-gray-500 dark:text-gray-400">
+                                  ({resolved.widthMm} × {resolved.heightMm} × {resolved.depthMm} mm)
+                                </span>
+                              )}
+                            </button>
+
+                            {showDimensions && (
+                              <div className="inline-flex rounded-md border border-gray-300 dark:border-gray-600 overflow-hidden text-xs">
+                                {(['mm', 'cm', 'in'] as DimensionUnit[]).map((u) => (
+                                  <button
+                                    key={u}
+                                    type="button"
+                                    onClick={() => setDimensionUnit(u)}
+                                    className={`px-2 py-0.5 font-medium transition-colors ${
+                                      dimensionUnit === u
+                                        ? 'bg-primary-600 text-white'
+                                        : 'bg-white dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600'
+                                    }`}
+                                  >
+                                    {u}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {showDimensions && (
+                            <div className="mt-3 grid grid-cols-3 gap-3">
+                              <div>
+                                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
+                                  Spine Thickness ({unitLabel})
+                                </label>
+                                <input
+                                  type="number"
+                                  step={dimensionUnit === 'mm' ? '0.1' : '0.01'}
+                                  min="0"
+                                  aria-label={`Spine Thickness (${unitLabel})`}
+                                  value={toDisplay(formData.width_mm)}
+                                  onChange={(e) => handleDimChange('width_mm', e.target.value)}
+                                  placeholder={String(mmToUnit(activePreset.widthMm, dimensionUnit))}
+                                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
+                                  Standing Height ({unitLabel})
+                                </label>
+                                <input
+                                  type="number"
+                                  step={dimensionUnit === 'mm' ? '0.1' : '0.01'}
+                                  min="0"
+                                  aria-label={`Standing Height (${unitLabel})`}
+                                  value={toDisplay(formData.height_mm)}
+                                  onChange={(e) => handleDimChange('height_mm', e.target.value)}
+                                  placeholder={String(mmToUnit(activePreset.heightMm, dimensionUnit))}
+                                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
+                                  Cover Depth ({unitLabel})
+                                </label>
+                                <input
+                                  type="number"
+                                  step={dimensionUnit === 'mm' ? '0.1' : '0.01'}
+                                  min="0"
+                                  aria-label={`Cover Depth (${unitLabel})`}
+                                  value={toDisplay(formData.depth_mm)}
+                                  onChange={(e) => handleDimChange('depth_mm', e.target.value)}
+                                  placeholder={String(mmToUnit(activePreset.depthMm, dimensionUnit))}
+                                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                                />
+                              </div>
+                              <div className="col-span-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+                                <span>
+                                  Stored in millimeters. Leave blank to use the {activePreset.shortLabel} preset default.
+                                </span>
+                                {(formData.width_mm || formData.height_mm || formData.depth_mm) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        width_mm: undefined,
+                                        height_mm: undefined,
+                                        depth_mm: undefined,
+                                      }))
+                                    }
+                                    className="text-primary-600 dark:text-primary-400 hover:underline font-medium"
+                                  >
+                                    Reset to preset
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div>
-                          <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
-                            Depth (mm)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.1"
-                            value={formData.depth_mm ?? ''}
-                            onChange={(e) => setFormData({ ...formData, depth_mm: e.target.value ? parseFloat(e.target.value) : undefined })}
-                            placeholder="Auto"
-                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                          />
-                        </div>
-                        <p className="col-span-3 text-xs text-gray-500 dark:text-gray-400">
-                          Override auto-calculated dimensions for non-standard cases (e.g., TV box sets).
-                        </p>
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
 
                   {/* Shelf Spine Appearance (editing only — colors are auto-extracted on creation) */}
                   {editItem && (() => {
@@ -2241,6 +2675,52 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
                             </div>
                             <p className="mt-1 text-[10px] text-gray-400 dark:text-gray-500">Preview</p>
                           </div>
+                        </div>
+                        {/* Compact Live 3D Case Preview (lazy-loaded) */}
+                        <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+                          <React.Suspense
+                            fallback={
+                              <div className="flex h-56 items-center justify-center rounded-lg border border-subtle bg-surface-sunken text-xs text-content-muted">
+                                Loading 3D preview…
+                              </div>
+                            }
+                          >
+                            <LazyCase3DInspector
+                              compact
+                              name={formData.name || 'Untitled'}
+                              physicalFormat={allFormats}
+                              editionNotes={formData.edition_notes}
+                              caseType={formData.case_type}
+                              hasSlipcover={formData.has_slipcover}
+                              thicknessUnits={formData.thickness_units}
+                              widthMm={formData.width_mm}
+                              heightMm={formData.height_mm}
+                              depthMm={formData.depth_mm}
+                              caseColor={formData.case_color || null}
+                              spineColor={formData.spine_color || null}
+                              spineColorAccent={formData.spine_color_accent || null}
+                              customImages={customImages}
+                              customImageUrl={formData.custom_image_url || null}
+                              coverArtUrl={
+                                selectedMovies[0]?.details?.poster_url ||
+                                selectedMovies[0]?.details?.cover_art_url ||
+                                selectedMovies.find(
+                                  (m) => m.details?.poster_url || m.details?.cover_art_url
+                                )?.details?.poster_url ||
+                                selectedMovies.find((m) => m.details?.cover_art_url)?.details
+                                  ?.cover_art_url ||
+                                null
+                              }
+                              releaseYear={
+                                selectedMovies[0]?.details?.release_date
+                                  ? new Date(selectedMovies[0].details.release_date).getFullYear()
+                                  : null
+                              }
+                              synopsis={selectedMovies[0]?.details?.overview || null}
+                              director={selectedMovies[0]?.details?.director || null}
+                              barcode={formData.barcode || null}
+                            />
+                          </React.Suspense>
                         </div>
                       </div>
                     );
@@ -2494,6 +2974,52 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
       </Sheet>
 
       {/* Poster Selector */}
+      {splitPhotoTarget && (
+        <PerspectiveCropModal
+          isOpen
+          imageUrl={splitPhotoTarget.url}
+          initialLabel={splitPhotoTarget.label}
+          itemName={formData.name || undefined}
+          onClose={() => setSplitPhotoTarget(null)}
+          onSavedMultiple={(savedList, spineColors) => {
+            setCustomImages((prev) => {
+              const targetIdx = splitPhotoTarget.index;
+              const extractedFront = savedList.find((s) => s.label.toLowerCase() === 'front');
+              // Replace the angled source photo when extracting a new flat Front, otherwise append
+              const next = [...prev];
+              if (extractedFront && targetIdx >= 0 && targetIdx < next.length) {
+                next.splice(targetIdx, 1, ...savedList);
+              } else {
+                const seen = new Set(next.map((i) => i.url));
+                for (const s of savedList) {
+                  if (!seen.has(s.url)) {
+                    next.push(s);
+                    seen.add(s.url);
+                  }
+                }
+              }
+              setFormData((f) => ({
+                ...f,
+                custom_image_url: next[0]?.url || f.custom_image_url,
+                ...(spineColors
+                  ? {
+                      spine_color: spineColors.dominant,
+                      spine_color_accent: spineColors.accent,
+                    }
+                  : {}),
+              }));
+              setPreviewPhotoIndex(0);
+              return next;
+            });
+            setSplitPhotoTarget(null);
+            toast({
+              message: `Extracted ${savedList.length} flat ${savedList.length === 1 ? 'side' : 'sides'}.`,
+              type: 'success',
+            });
+          }}
+        />
+      )}
+
       {showPosterSelector && (
         <PosterSelector
           tmdbId={
@@ -2505,6 +3031,7 @@ const MediaForm: React.FC<MediaFormProps> = ({ isOpen, onClose, onSuccess, onBat
           initialQuery={buildCoverSearchQuery()}
           movieOptions={buildPosterMovieOptions()}
           onSelect={handlePosterSelected}
+          onSelectBundle={handleBundleSelected}
           onClose={() => setShowPosterSelector(false)}
           currentPosterUrl={formData.custom_image_url}
         />

@@ -1,5 +1,6 @@
 import { db } from '../database';
 import { STANDARD_UNIT_MM } from '../constants';
+import { isValidCaseType, resolveItemDimensionsMm } from '../utils/case-presets.util';
 import { tmdbService } from '../services/tmdb.service';
 import { extractSpineColors } from '../services/color.service';
 import { calculateSortName } from '../utils/sort-name.util';
@@ -483,6 +484,35 @@ async function hydratePhysicalItems(physicalItems: any[], minimal: boolean = fal
       store_links: parseJsonArray(item.store_links),
       thickness_units: item.thickness_units || 1,
       width_mm: item.width_mm || null,
+      height_mm: item.height_mm || null,
+      depth_mm: item.depth_mm || null,
+      ...(() => {
+        const resolved = resolveItemDimensionsMm({
+          physical_format: formats,
+          edition_notes: item.edition_notes,
+          thickness_units: item.thickness_units,
+          width_mm: item.width_mm,
+          height_mm: item.height_mm,
+          depth_mm: item.depth_mm,
+          case_type: item.case_type,
+          has_slipcover: item.has_slipcover,
+          custom_images: item.custom_images,
+          custom_image_url: item.custom_image_url,
+          media_count: media.length,
+        });
+        return {
+          case_type: isValidCaseType(item.case_type) ? item.case_type : null,
+          has_slipcover:
+            item.has_slipcover === null || item.has_slipcover === undefined
+              ? null
+              : Boolean(item.has_slipcover),
+          effective_case_type: resolved.effectiveCaseType,
+          effective_has_slipcover: resolved.effectiveHasSlipcover,
+          effective_width_mm: resolved.widthMm,
+          effective_height_mm: resolved.heightMm,
+          effective_depth_mm: resolved.depthMm,
+        };
+      })(),
       spine_color: item.spine_color || null,
       sort_series_id: item.sort_series_id || null,
       shelf_placement: shelfPlacement,

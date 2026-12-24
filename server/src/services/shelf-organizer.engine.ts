@@ -7,6 +7,9 @@
  * prepared by shelf-organizer.service.ts.
  */
 
+import { STANDARD_UNIT_MM } from '../constants';
+import { CaseType, DEFAULT_CASE_GAP_MM } from '../utils/case-presets.util';
+
 // Canonical format order for `physical_format` sorting (lower index = earlier).
 export const CANONICAL_FORMAT_ORDER = [
   '4K UHD',
@@ -36,6 +39,8 @@ export interface EngineFilterRules {
   media_type?: 'movie' | 'tv_season';
   formats?: string[];
   edition_tags?: string[];
+  case_types?: CaseType[];
+  has_slipcover?: boolean;
   series_ids?: number[];
   has_series?: boolean;
   genre_names?: string[];
@@ -63,6 +68,9 @@ export interface EngineItem {
   name: string;
   sort_name: string | null;
   thickness_units: number;
+  effective_width_mm?: number; // Resolved spine thickness in mm (excl. inter-case gap)
+  effective_case_type?: CaseType;
+  effective_has_slipcover?: boolean;
   formats: string[];
   edition_tags: string[]; // lowercased for matching? we store raw; matching lowercases
   has_series: boolean;
@@ -87,6 +95,8 @@ export interface EngineShelf {
   display_name: string;
   group_display_name: string;
   capacity_units: number;
+  width_mm?: number | null;
+  height_mm?: number | null;
 }
 
 export interface EnginePlacement {
@@ -122,6 +132,8 @@ export function matchBlock(item: EngineItem, rules: EngineFilterRules): boolean 
     rules.media_type !== undefined ||
     (rules.formats?.length ?? 0) > 0 ||
     (rules.edition_tags?.length ?? 0) > 0 ||
+    (rules.case_types?.length ?? 0) > 0 ||
+    rules.has_slipcover !== undefined ||
     (rules.series_ids?.length ?? 0) > 0 ||
     rules.has_series === true ||
     (rules.genre_names?.length ?? 0) > 0 ||
@@ -143,6 +155,16 @@ export function matchBlock(item: EngineItem, rules: EngineFilterRules): boolean 
     !intersects(normalizeList(item.edition_tags), normalizeList(rules.edition_tags))
   ) {
     return false;
+  }
+  if ((rules.case_types?.length ?? 0) > 0) {
+    if (!item.effective_case_type || !rules.case_types!.includes(item.effective_case_type)) {
+      return false;
+    }
+  }
+  if (rules.has_slipcover !== undefined) {
+    if (Boolean(item.effective_has_slipcover) !== rules.has_slipcover) {
+      return false;
+    }
   }
   if (
     (rules.series_ids?.length ?? 0) > 0 &&
@@ -281,6 +303,7 @@ export interface LayoutItem {
   physical_item_id: number;
   name: string;
   thickness_units: number;
+  effective_width_mm: number;
   block_id: number | string | null;
   is_pinned: boolean;
   position: number;
@@ -294,6 +317,9 @@ export interface LayoutShelf {
   capacity_units: number;
   effective_capacity_units: number;
   used_units: number;
+  capacity_mm: number;
+  headroom_mm: number;
+  used_mm: number;
   items: LayoutItem[];
   overflow: boolean;
 }
@@ -319,8 +345,29 @@ export interface OrganizationLayoutResult {
   unplaceable_items: LayoutUnmatched[];
 }
 
-function effectiveCapacity(shelf: EngineShelf, headroom: number, pinnedUnits: number): number {
-  return Math.max(1, shelf.capacity_units - headroom) - pinnedUnits;
+function roundMm(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** Width consumed by an item on the shelf in mm (includes gap when mm-aware). */
+export function itemSlotWidthMm(item: EngineItem): number {
+  if (item.effective_width_mm !== undefined && Number.isFinite(item.effective_width_mm) && item.effective_width_mm > 0) {
+    return item.effective_width_mm + DEFAULT_CASE_GAP_MM;
+  }
+  return (item.thickness_units || 1) * STANDARD_UNIT_MM;
+}
+
+export function shelfCapacityMm(shelf: EngineShelf): number {
+  if (shelf.width_mm !== undefined && shelf.width_mm !== null && Number.isFinite(shelf.width_mm) && shelf.width_mm > 0) {
+    return shelf.width_mm;
+  }
+  return shelf.capacity_units * STANDARD_UNIT_MM;
+}
+
+function effectiveCapacityMm(shelf: EngineShelf, headroomUnits: number, pinnedMm: number): number {
+  const capMm = shelfCapacityMm(shelf);
+  const headroomMm = headroomUnits * STANDARD_UNIT_MM;
+  return Math.max(STANDARD_UNIT_MM, capMm - headroomMm) - pinnedMm;
 }
 
 /**
@@ -349,11 +396,14 @@ export function layoutOrganization(input: {
     pinnedByShelf.get(p.shelf_id)!.push(p);
   });
   pinnedByShelf.forEach((list) => list.sort((a, b) => a.position - b.position));
-  const pinnedUnitsByShelf = new Map<number, number>();
+  const pinnedMmByShelf = new Map<number, number>();
   pinnedByShelf.forEach((list, shelfId) => {
-    pinnedUnitsByShelf.set(
+    pinnedMmByShelf.set(
       shelfId,
-      list.reduce((sum, p) => sum + (itemById.get(p.physical_item_id)?.thickness_units || 1), 0)
+      list.reduce((sum, p) => {
+        const it = itemById.get(p.physical_item_id);
+        return sum + (it ? itemSlotWidthMm(it) : STANDARD_UNIT_MM);
+      }, 0)
     );
   });
 
@@ -373,8 +423,8 @@ export function layoutOrganization(input: {
   // Track shelf contents (unpinned) and cursors per scope.
   const shelfItems = new Map<number, EngineItem[]>();
   shelves.forEach((s) => shelfItems.set(s.id, []));
-  const shelfUsed = new Map<number, number>();
-  shelves.forEach((s) => shelfUsed.set(s.id, pinnedUnitsByShelf.get(s.id) || 0));
+  const shelfUsedMm = new Map<number, number>();
+  shelves.forEach((s) => shelfUsedMm.set(s.id, pinnedMmByShelf.get(s.id) || 0));
 
   const scopeShelves = new Map<string, EngineShelf[]>();
   const scopeCursor = new Map<string, number>();
@@ -416,15 +466,16 @@ export function layoutOrganization(input: {
     cursor = Math.max(cursor, scopeCursor.get(key) ?? 0);
 
     for (const item of matched) {
-      const thickness = item.thickness_units || 1;
+      const slotMm = itemSlotWidthMm(item);
       let placed = false;
       while (cursor < scope.length) {
         const shelf = scope[cursor];
-        const cap = effectiveCapacity(shelf, headroom, pinnedUnitsByShelf.get(shelf.id) || 0);
-        const unpinnedUsed = (shelfUsed.get(shelf.id) || 0) - (pinnedUnitsByShelf.get(shelf.id) || 0);
-        if (unpinnedUsed + thickness <= cap) {
+        const pinnedMm = pinnedMmByShelf.get(shelf.id) || 0;
+        const capMm = effectiveCapacityMm(shelf, headroom, pinnedMm);
+        const unpinnedUsedMm = (shelfUsedMm.get(shelf.id) || 0) - pinnedMm;
+        if (unpinnedUsedMm + slotMm <= capMm + 1e-6) {
           shelfItems.get(shelf.id)!.push(item);
-          shelfUsed.set(shelf.id, (shelfUsed.get(shelf.id) || 0) + thickness);
+          shelfUsedMm.set(shelf.id, (shelfUsedMm.get(shelf.id) || 0) + slotMm);
           placed = true;
           break;
         }
@@ -465,12 +516,20 @@ export function layoutOrganization(input: {
       physical_item_id: entry.item.id,
       name: entry.item.name,
       thickness_units: entry.item.thickness_units || 1,
+      effective_width_mm: roundMm(
+        entry.item.effective_width_mm ?? (entry.item.thickness_units || 1) * STANDARD_UNIT_MM
+      ),
       block_id: entry.is_pinned ? null : itemBlock.get(entry.item.id) ?? null,
       is_pinned: entry.is_pinned,
       position: idx,
     }));
 
     const used = itemsOut.reduce((sum, i) => sum + i.thickness_units, 0);
+    const usedMm = roundMm(
+      ordered.reduce((sum, entry) => sum + itemSlotWidthMm(entry.item), 0)
+    );
+    const capMm = roundMm(shelfCapacityMm(shelf));
+    const headroomMm = roundMm(default_headroom * STANDARD_UNIT_MM);
     return {
       shelf_id: shelf.id,
       shelf_display_name: shelf.display_name,
@@ -479,8 +538,11 @@ export function layoutOrganization(input: {
       capacity_units: shelf.capacity_units,
       effective_capacity_units: Math.max(1, shelf.capacity_units - default_headroom),
       used_units: used,
+      capacity_mm: capMm,
+      headroom_mm: headroomMm,
+      used_mm: usedMm,
       items: itemsOut,
-      overflow: used > shelf.capacity_units,
+      overflow: usedMm > capMm + 1e-6,
     };
   });
 
@@ -588,6 +650,7 @@ interface WorkingItem {
   id: number;
   name: string;
   thickness: number;
+  slotMm: number;
   is_pinned: boolean;
   is_new: boolean;
   moved: boolean; // shifted by ripple
@@ -628,6 +691,7 @@ export function planIncrementalShelving(input: {
         id: p.physical_item_id,
         name: meta.name,
         thickness: meta.thickness_units || 1,
+        slotMm: itemSlotWidthMm(meta),
         is_pinned: p.is_pinned,
         is_new: false,
         moved: false,
@@ -667,8 +731,8 @@ export function planIncrementalShelving(input: {
     }
   });
 
-  const usedUnits = (shelfId: number) =>
-    (contents.get(shelfId) || []).reduce((sum, w) => sum + w.thickness, 0);
+  const usedMmOnShelf = (shelfId: number) =>
+    (contents.get(shelfId) || []).reduce((sum, w) => sum + w.slotMm, 0);
 
   const initialShelfByItem = new Map<number, number>();
   placements.forEach((p) => {
@@ -755,6 +819,7 @@ export function planIncrementalShelving(input: {
       id: item.id,
       name: item.name,
       thickness,
+      slotMm: itemSlotWidthMm(item),
       is_pinned: false,
       is_new: true,
       moved: true,
@@ -768,7 +833,7 @@ export function planIncrementalShelving(input: {
     while (cursorShelfId !== null && guard++ < 1000) {
       const shelf = shelfById.get(cursorShelfId)!;
       const list = contents.get(cursorShelfId)!;
-      if (usedUnits(cursorShelfId) <= shelf.capacity_units) break;
+      if (usedMmOnShelf(cursorShelfId) <= shelfCapacityMm(shelf) + 1e-6) break;
 
       // Find rightmost movable (non-pinned) item.
       let moveIdx = -1;

@@ -8,6 +8,9 @@ import { parseEditionTags } from '../lib/editionTags';
 import { getDistinctOriginalTitle } from '../lib/titles';
 import { detectBarcode } from '../lib/identifiers';
 import { getFramedImageStyle } from '../lib/imageFrame';
+import { CASE_PRESETS, resolveItemDimensionsMm } from '../lib/casePresets';
+
+const LazyCase3DInspector = React.lazy(() => import('./library3d/Case3DInspector'));
 import {
   LetterboxdActivityBanner,
   LetterboxdDotsIcon,
@@ -60,6 +63,7 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 }) => {
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+  const [show3DCase, setShow3DCase] = useState(false);
   const [showCustomArt, setShowCustomArt] = useState(true);
   useEffect(() => {
     const initialIndex =
@@ -68,6 +72,7 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         : -1;
     setActiveMediaIndex(initialIndex >= 0 ? initialIndex : 0);
     setActivePhotoIndex(0);
+    setShow3DCase(false);
     setShowCustomArt(true);
   }, [physicalItem?.id, initialMediaId, isOpen]);
 
@@ -186,8 +191,21 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           )}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/50" />
 
+          {/* 3D Case Toggle */}
+          <button
+            type="button"
+            onClick={() => setShow3DCase((prev) => !prev)}
+            className={`absolute right-4 top-4 z-20 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium backdrop-blur-md ring-1 transition-colors ${
+              show3DCase
+                ? 'bg-primary-600 text-white ring-primary-400/50'
+                : 'bg-black/60 text-white ring-white/20 hover:bg-black/80'
+            }`}
+          >
+            {show3DCase ? 'Photo View' : '3D Case'}
+          </button>
+
           {/* Active Photo Label & Counter Badge */}
-          {isViewingPackagePhotos && (activePackagePhoto?.label || packagePhotos.length > 1) && (
+          {!show3DCase && isViewingPackagePhotos && (activePackagePhoto?.label || packagePhotos.length > 1) && (
             <div className="absolute left-4 top-4 z-20 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white backdrop-blur-md ring-1 ring-white/15">
               {activePackagePhoto?.label && (
                 <span className="font-semibold">{activePackagePhoto.label}</span>
@@ -203,7 +221,44 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
             </div>
           )}
 
-          {/* Poster Frame */}
+          {/* 3D Case Inspector OR Poster Frame */}
+          {show3DCase ? (
+            <div className="relative z-10 w-full">
+              <React.Suspense
+                fallback={
+                  <div className="flex h-[52vh] min-h-[380px] items-center justify-center rounded-lg border border-white/15 bg-black/40 text-xs text-white/70">
+                    Loading 3D Case Inspector…
+                  </div>
+                }
+              >
+                <LazyCase3DInspector
+                  viewportClassName="h-[52vh] min-h-[360px] max-h-[640px]"
+                  name={physicalItem.name}
+                  physicalFormat={physicalItem.physical_format}
+                  editionNotes={physicalItem.edition_notes}
+                  caseType={physicalItem.case_type}
+                  hasSlipcover={physicalItem.has_slipcover}
+                  thicknessUnits={physicalItem.thickness_units}
+                  widthMm={physicalItem.width_mm}
+                  heightMm={physicalItem.height_mm}
+                  depthMm={physicalItem.depth_mm}
+                  caseColor={physicalItem.case_color}
+                  spineColor={physicalItem.spine_color}
+                  spineColorAccent={physicalItem.spine_color_accent}
+                  customImages={physicalItem.custom_images}
+                  customImageUrl={physicalItem.custom_image_url}
+                  coverArtUrl={
+                    activeMovie?.cover_art_url ||
+                    physicalItem.media?.find((m) => m.cover_art_url)?.cover_art_url
+                  }
+                  synopsis={activeMovie?.synopsis}
+                  director={activeMovie?.director}
+                  releaseYear={releaseYear}
+                  barcode={physicalItem.barcode}
+                />
+              </React.Suspense>
+            </div>
+          ) : (
           <div className="relative z-10 flex items-center justify-center">
             {primaryPosterUrl ? (
               <img
@@ -240,9 +295,10 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Package Photo Gallery controls & thumbnail strip when multiple package photos exist */}
-          {isViewingPackagePhotos && packagePhotos.length > 1 && (
+          {!show3DCase && isViewingPackagePhotos && packagePhotos.length > 1 && (
             <>
               <button
                 type="button"
@@ -760,17 +816,56 @@ const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                   </div>
                 )}
 
-                {hasThickness && (
-                  <div>
-                    <h3 className="mb-0.5 text-[11px] font-semibold uppercase tracking-wider text-content-muted">
-                      Case thickness
-                    </h3>
-                    <p className="text-xs font-medium text-content">
-                      {physicalItem.thickness_units} standard cases (
-                      {(physicalItem.thickness_units * STANDARD_UNIT_MM).toFixed(1)}mm)
-                    </p>
-                  </div>
-                )}
+                {(() => {
+                  const resolved = resolveItemDimensionsMm({
+                    physical_format: physicalItem.physical_format,
+                    edition_notes: physicalItem.edition_notes,
+                    thickness_units: physicalItem.thickness_units,
+                    width_mm: physicalItem.width_mm,
+                    height_mm: physicalItem.height_mm,
+                    depth_mm: physicalItem.depth_mm,
+                    case_type: physicalItem.case_type,
+                    has_slipcover: physicalItem.has_slipcover,
+                    custom_images: physicalItem.custom_images,
+                    media_count: physicalItem.media?.length || 1,
+                  });
+                  const preset = CASE_PRESETS[resolved.effectiveCaseType];
+                  const hasCustomDim =
+                    resolved.hasCustomWidth || resolved.hasCustomHeight || resolved.hasCustomDepth;
+                  return (
+                    <div>
+                      <h3 className="mb-0.5 text-[11px] font-semibold uppercase tracking-wider text-content-muted">
+                        Case & dimensions
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-content">
+                        <span>{preset.shortLabel}</span>
+                        {resolved.effectiveHasSlipcover && (
+                          <span className="rounded-full bg-surface-raised px-2 py-0.5 text-[10px] font-medium text-content-muted">
+                            Slipcover
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            resolved.caseTypeConfirmed
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                          }`}
+                        >
+                          {resolved.caseTypeConfirmed ? 'Confirmed' : 'Recommended'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-content-muted">
+                        {resolved.widthMm} × {resolved.heightMm} × {resolved.depthMm} mm
+                        {hasCustomDim ? ' (custom)' : ''}
+                        {hasThickness
+                          ? ` · ${physicalItem.thickness_units} std cases (${(
+                              physicalItem.thickness_units * STANDARD_UNIT_MM
+                            ).toFixed(1)}mm)`
+                          : ''}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {hasStoreLinks && (
                   <div>

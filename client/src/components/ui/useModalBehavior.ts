@@ -25,6 +25,11 @@ export function useModalBehavior({
 }: UseModalBehaviorOptions) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<Element | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -38,7 +43,7 @@ export function useModalBehavior({
     const handleDocumentKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     if (closeOnDocumentEscape) {
@@ -55,7 +60,7 @@ export function useModalBehavior({
         previouslyFocused.current.focus();
       }
     };
-  }, [isOpen, onClose, closeOnDocumentEscape]);
+  }, [isOpen, closeOnDocumentEscape]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {

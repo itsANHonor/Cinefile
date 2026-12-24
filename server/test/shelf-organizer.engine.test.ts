@@ -536,3 +536,43 @@ describe('planIncrementalShelving', () => {
     expect(zombieInsert.before_item_name).toBe('WALL-E');
   });
 });
+
+describe('mm-aware packing & case-type rule predicates', () => {
+  it('matches items by effective_case_type and effective_has_slipcover', () => {
+    const steel = makeItem(1, 'Dune SteelBook', {
+      effective_case_type: 'steelbook_g2',
+      effective_has_slipcover: true,
+    });
+    const keep = makeItem(2, 'Alien Keep', {
+      effective_case_type: 'bluray_keep',
+      effective_has_slipcover: false,
+    });
+    expect(matchBlock(steel, { case_types: ['steelbook_g2'] })).toBe(true);
+    expect(matchBlock(keep, { case_types: ['steelbook_g2'] })).toBe(false);
+    expect(matchBlock(steel, { has_slipcover: true })).toBe(true);
+    expect(matchBlock(keep, { has_slipcover: true })).toBe(false);
+  });
+
+  it('packs items using effective_width_mm + 1mm gap against shelf width_mm', () => {
+    const shelves = [
+      { ...makeShelf(1, 3), width_mm: 45 }, // 45mm capacity
+      { ...makeShelf(2, 3), width_mm: 45 },
+    ];
+    // Each VHS slipcase is 25.4mm + 1mm gap = 26.4mm -> only 1 fits on shelf 1
+    const items = [
+      makeItem(1, 'Tape A', { effective_width_mm: 25.4 }),
+      makeItem(2, 'Tape B', { effective_width_mm: 25.4 }),
+    ];
+    const result = layoutOrganization({
+      shelves,
+      items,
+      pinnedPlacements: [],
+      blocks: [makeBlock(1)],
+      default_headroom: 0,
+    });
+    expect(result.shelves[0].items).toHaveLength(1);
+    expect(result.shelves[0].used_mm).toBe(26.4);
+    expect(result.shelves[0].capacity_mm).toBe(45);
+    expect(result.shelves[1].items).toHaveLength(1);
+  });
+});

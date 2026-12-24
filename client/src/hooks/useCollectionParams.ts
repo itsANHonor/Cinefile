@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PhysicalFormat, SortField, SortOrder } from '../types';
 import { PHYSICAL_FORMATS } from '../lib/formats';
+import { CaseType, isValidCaseType } from '../lib/casePresets';
 
 const VALID_SORT_FIELDS: SortField[] = [
   'title',
@@ -24,6 +25,8 @@ export interface CollectionParams {
   decades: string[];
   editions: string[];
   versions: string[];
+  caseTypes: CaseType[];
+  hasSlipcover?: boolean;
   series: number[];
   director: string;
   actor: string;
@@ -109,6 +112,8 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
   const rawDecade = searchParams.get('decade');
   const rawEdition = searchParams.get('edition');
   const rawVersion = searchParams.get('version');
+  const rawCaseType = searchParams.get('case_type');
+  const rawSlipcover = searchParams.get('slipcover');
   const rawSeries = searchParams.get('series');
   const rawDirector = (searchParams.get('director') ?? '').trim();
   const rawActor = (searchParams.get('actor') ?? '').trim();
@@ -123,6 +128,11 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
   const decades = useMemo(() => parseDecades(rawDecade), [rawDecade]);
   const editions = useMemo(() => parseCommaList(rawEdition), [rawEdition]);
   const versions = useMemo(() => parseCommaList(rawVersion), [rawVersion]);
+  const caseTypes = useMemo(
+    () => parseCommaList(rawCaseType).filter(isValidCaseType),
+    [rawCaseType]
+  );
+  const hasSlipcover = rawSlipcover === 'true' ? true : rawSlipcover === 'false' ? false : undefined;
   const series = useMemo(() => parseGenres(rawSeries), [rawSeries]);
   const ratings = useMemo(() => parseRatings(rawRating), [rawRating]);
 
@@ -136,6 +146,8 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
       decades,
       editions,
       versions,
+      caseTypes,
+      hasSlipcover,
       series,
       director: rawDirector,
       actor: rawActor,
@@ -152,6 +164,8 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
     decades,
     editions,
     versions,
+    caseTypes,
+    hasSlipcover,
     series,
     rawDirector,
     rawActor,
@@ -202,6 +216,18 @@ export function useCollectionParams(options: UseCollectionParamsOptions = {}) {
         const versions = updates.versions ?? [];
         if (versions.length) next.set('version', versions.join(','));
         else next.delete('version');
+      }
+
+      if ('caseTypes' in updates) {
+        const caseTypes = updates.caseTypes ?? [];
+        if (caseTypes.length) next.set('case_type', caseTypes.join(','));
+        else next.delete('case_type');
+      }
+
+      if ('hasSlipcover' in updates) {
+        if (updates.hasSlipcover === true) next.set('slipcover', 'true');
+        else if (updates.hasSlipcover === false) next.set('slipcover', 'false');
+        else next.delete('slipcover');
       }
 
       if ('series' in updates) {

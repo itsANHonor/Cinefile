@@ -56,8 +56,9 @@ describe('CollectionPage floating Add item button', () => {
     await user.click(headerAddBtn!);
 
     expect(await screen.findByRole('heading', { name: 'Add New Media' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Search' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Scan barcodes' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('tab', { name: 'Search for titles' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Search for items' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('tab', { name: 'Search by barcode' })).toHaveAttribute('aria-selected', 'false');
     expect(screen.queryByRole('button', { name: 'Scan barcodes' })).not.toBeInTheDocument();
 
     vi.spyOn(apiService, 'getBarcodeQuota').mockResolvedValue({
@@ -69,7 +70,7 @@ describe('CollectionPage floating Add item button', () => {
       resetAt: null,
       rateLimitedUntil: null,
     });
-    await user.click(screen.getByRole('tab', { name: 'Scan barcodes' }));
+    await user.click(screen.getByRole('tab', { name: 'Search by barcode' }));
     expect(await screen.findByRole('radio', { name: 'Photos (1 or Many)' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Live Camera' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Manual / USB Scanner' })).toBeInTheDocument();

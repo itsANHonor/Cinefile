@@ -26,14 +26,11 @@ export function formatEditionTags(tags: string[]): string {
 }
 
 export const PRESET_EDITION_TAGS = [
-  'Steelbook',
   "Collector's Edition",
   'Special Edition',
   'Ultimate Edition',
   'Limited Edition',
   'Criterion',
-  'Slipcover',
-  'Box Set',
 ] as const;
 
 export const PRESET_VERSION_TAGS = [

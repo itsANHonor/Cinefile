@@ -1,5 +1,6 @@
 import { db } from '../database';
 import { parseEditionTags } from '../utils/edition-tags.util';
+import { resolveItemDimensionsMm } from '../utils/case-presets.util';
 import {
   EngineBlock,
   EngineItem,
@@ -35,7 +36,9 @@ export async function loadEngineShelves(): Promise<EngineShelf[]> {
       'shelves.group_id',
       'shelves.display_name',
       'shelf_groups.display_name as group_display_name',
-      'shelves.capacity_units'
+      'shelves.capacity_units',
+      'shelves.width_mm',
+      'shelves.height_mm'
     )
     .orderBy('shelf_groups.sort_order', 'asc')
     .orderBy('shelves.sort_order', 'asc')
@@ -46,6 +49,8 @@ export async function loadEngineShelves(): Promise<EngineShelf[]> {
     display_name: r.display_name,
     group_display_name: r.group_display_name,
     capacity_units: r.capacity_units,
+    width_mm: r.width_mm ?? null,
+    height_mm: r.height_mm ?? null,
   }));
 }
 
@@ -80,6 +85,13 @@ export async function loadEngineItems(onlyIds?: number[]): Promise<Map<number, E
     'physical_items.name',
     'physical_items.sort_name',
     'physical_items.thickness_units',
+    'physical_items.width_mm',
+    'physical_items.height_mm',
+    'physical_items.depth_mm',
+    'physical_items.case_type',
+    'physical_items.has_slipcover',
+    'physical_items.custom_images',
+    'physical_items.custom_image_url',
     'physical_items.physical_format',
     'physical_items.edition_notes',
     'physical_items.sort_series_id',
@@ -220,12 +232,30 @@ export async function loadEngineItems(onlyIds?: number[]): Promise<Map<number, E
     const releaseYear = earliestRelease ? parseInt(earliestRelease.slice(0, 4), 10) : NaN;
     const decade = Number.isFinite(releaseYear) ? String(Math.floor(releaseYear / 10) * 10) : null;
 
+    const formats = parseJsonArray(row.physical_format).map(String);
+    const resolvedDims = resolveItemDimensionsMm({
+      physical_format: formats,
+      edition_notes: row.edition_notes,
+      thickness_units: row.thickness_units,
+      width_mm: row.width_mm,
+      height_mm: row.height_mm,
+      depth_mm: row.depth_mm,
+      case_type: row.case_type,
+      has_slipcover: row.has_slipcover,
+      custom_images: row.custom_images,
+      custom_image_url: row.custom_image_url,
+      media_count: linked.length,
+    });
+
     result.set(row.id, {
       id: row.id,
       name: row.name,
       sort_name: row.sort_name ?? null,
       thickness_units: row.thickness_units || 1,
-      formats: parseJsonArray(row.physical_format).map(String),
+      effective_width_mm: resolvedDims.widthMm,
+      effective_case_type: resolvedDims.effectiveCaseType,
+      effective_has_slipcover: resolvedDims.effectiveHasSlipcover,
+      formats,
       edition_tags: parseEditionTags(row.edition_notes),
       has_series: itemSeriesIds.size > 0,
       series_ids: Array.from(itemSeriesIds),

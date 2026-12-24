@@ -18,6 +18,9 @@ import MediaForm from '../components/MediaForm';
 import SeriesManager from '../components/SeriesManager';
 import BulkAddForm from '../components/BulkAddForm';
 import BarcodeScanModal from '../components/BarcodeScanModal';
+import CaseTypeReviewModal from '../components/CaseTypeReviewModal';
+import PackageArtBackfillModal from '../components/PackageArtBackfillModal';
+import { useFacets } from '../hooks/useFacets';
 import MoviesPage from './MoviesPage';
 import {
   LetterboxdDotsIcon,
@@ -105,6 +108,9 @@ const AdminPage: React.FC = () => {
 
   // Import / Export state
   const [isExporting, setIsExporting] = useState(false);
+  const [showCaseTypeReview, setShowCaseTypeReview] = useState(false);
+  const [showArtBackfill, setShowArtBackfill] = useState(false);
+  const { facets } = useFacets();
   const [isValidatingCsv, setIsValidatingCsv] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importMode, setImportMode] = useState<'add' | 'replace'>('add');
@@ -1628,6 +1634,47 @@ const AdminPage: React.FC = () => {
       {/* TAB 4: DATA & IMPORT */}
       {activeTab === 'data' && (
         <div className="space-y-6">
+          {/* Physical Case Types Review */}
+          <section className="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-content">Review Recommended Case Types</h2>
+                {(facets?.unconfirmedCaseTypeCount ?? 0) > 0 && (
+                  <span className="inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/40 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200">
+                    {facets!.unconfirmedCaseTypeCount} unconfirmed
+                  </span>
+                )}
+              </div>
+              <p className="text-sm text-content-muted mt-0.5">
+                Confirm inferred 3D packaging types (SteelBook, Slipcover, Digipack, Box Set) in bulk, with optional opt-in cleanup of exact redundant packaging tags.
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => setShowCaseTypeReview(true)}
+              className="flex-shrink-0"
+            >
+              Review Case Types
+            </Button>
+          </section>
+
+          {/* Package Art Backfill */}
+          <section className="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-content">Package Art Backfill</h2>
+              <p className="text-sm text-content-muted mt-0.5">
+                Fetch missing Back, Spine, and Slipcover artwork from Blu-ray.com &amp; Amazon for 3D cases without overwriting existing photos.
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => setShowArtBackfill(true)}
+              className="flex-shrink-0"
+            >
+              Backfill Artwork
+            </Button>
+          </section>
+
           {/* Backup & Export */}
           <section className="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -1979,6 +2026,14 @@ const AdminPage: React.FC = () => {
         isOpen={showBarcodeScanner}
         onClose={() => setShowBarcodeScanner(false)}
         onSuccess={loadData}
+      />
+      <CaseTypeReviewModal
+        isOpen={showCaseTypeReview}
+        onClose={() => setShowCaseTypeReview(false)}
+      />
+      <PackageArtBackfillModal
+        isOpen={showArtBackfill}
+        onClose={() => setShowArtBackfill(false)}
       />
     </div>
   );

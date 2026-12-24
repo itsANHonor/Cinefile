@@ -28,6 +28,61 @@ export interface CoverSearchResponse {
   };
 }
 
+export interface ReleaseBundleImage {
+  url: string;
+  thumbnailUrl: string;
+  suggestedLabel: string;
+  variant: string;
+  detectedArchetype?: string;
+  classificationReason?: string;
+}
+
+export interface ReleaseBundleResponse {
+  source: CoverSource;
+  releaseUrl: string;
+  title: string;
+  packagingHints: string[];
+  images: ReleaseBundleImage[];
+}
+
+export function parseBlurayOverlayVariants(html: string): string[] {
+  const matches = [
+    ...html.matchAll(/id="large([a-z]+)image_overlay"/gi),
+  ].map((m) => m[1].toLowerCase());
+  const order = ['front', 'back', 'slip', 'slipback', 'overview'];
+  const unique = Array.from(new Set(matches));
+  unique.sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  return unique.length > 0 ? unique : ['front'];
+}
+
+export function extractBlurayPackagingHints(html: string): string[] {
+  const hints: string[] = [];
+  if (/\bsteel\s*book\b/i.test(html)) hints.push('SteelBook');
+  if (/\bslip\s*cover\b/i.test(html)) hints.push('Slipcover');
+  if (/\bdigi\s*pack|\bdigipak\b/i.test(html)) hints.push('Digipack');
+  if (/\bcriterion\s+collection\b/i.test(html)) hints.push('Criterion');
+  if (/\bbox\s*set\b/i.test(html)) hints.push('Box Set');
+  const discMatch = html.match(/\b(\d+)\s*[- ]?disc\b/i);
+  if (discMatch && Number(discMatch[1]) >= 2) {
+    hints.push(`${discMatch[1]}-Disc`);
+  }
+  return hints;
+}
+
+const BLURAY_LABEL_MAP: Record<string, string> = {
+  front: 'Front',
+  back: 'Back',
+  spine: 'Spine',
+  slip: 'Slipcover',
+  slipback: 'Slipcover Back',
+  slipspine: 'Slipcover Spine',
+  overview: 'Overview',
+};
+
 interface CacheEntry {
   timestamp: number;
   data: CoverSearchResponse;
@@ -153,7 +208,7 @@ export function upgradeAmazonImageUrl(rawUrl: string): { hiResUrl: string; thumb
 export function upgradeBlurayImageUrl(
   id: string,
   isDvd: boolean = false,
-  variant: 'front' | 'large' | 'slip' | 'back' | 'slipback' | 'overview' = 'front'
+  variant: string = 'front'
 ): { hiResUrl: string; thumbnailUrl: string } {
   const folder = isDvd ? 'dvdcovers' : 'covers';
   const hiResSuffix = variant === 'front' ? 'front' : variant;
@@ -810,6 +865,170 @@ class CoverScraperService {
     }
 
     throw new Error('No cover art images could be found at the provided URL');
+  }
+
+  private async probeHeadOk(url: string): Promise<boolean> {
+    try {
+      const res = await axios.head(url, {
+        headers: { 'User-Agent': USER_AGENTS[0], Referer: 'https://www.blu-ray.com/' },
+        timeout: 2500,
+        validateStatus: (status) => status >= 200 && status < 400,
+      });
+      return res.status >= 200 && res.status < 400;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Extract a multi-side release bundle (Front, Back, Spine, Slipcover, Slipcover Back,
+   * Slipcover Spine, Overview + packaging hints) from a Blu-ray.com URL or Amazon URL/ASIN.
+   */
+  async extractReleaseBundle(rawInput: string): Promise<ReleaseBundleResponse> {
+    const trimmed = rawInput.trim();
+    if (!trimmed) throw new Error('Release URL or ASIN is required');
+
+    // Blu-ray.com release page
+    const brMatch = trimmed.match(/blu-ray\.com\/(movies|dvd)\/([^/]+)\/(\d+)/i);
+    if (brMatch) {
+      const isDvd = brMatch[1].toLowerCase() === 'dvd';
+      const slug = brMatch[2];
+      const id = brMatch[3];
+      const title = slug.replace(/-/g, ' ');
+      let variants = ['front'];
+      let packagingHints: string[] = [];
+
+      try {
+        const response = await axios.get<string>(trimmed, {
+          headers: getBrowserHeaders({ Referer: 'https://www.blu-ray.com/' }),
+          timeout: 9000,
+          responseType: 'text',
+        });
+        if (typeof response.data === 'string') {
+          variants = parseBlurayOverlayVariants(response.data);
+          packagingHints = extractBlurayPackagingHints(response.data);
+        }
+      } catch {
+        // fallback to front + spine probes
+      }
+
+      // Probe _spine.jpg and _slipspine.jpg (best effort, short timeout)
+      const spineUrl = upgradeBlurayImageUrl(id, isDvd, 'spine').hiResUrl;
+      const slipSpineUrl = upgradeBlurayImageUrl(id, isDvd, 'slipspine').hiResUrl;
+      const [hasSpine, hasSlipSpine] = await Promise.all([
+        this.probeHeadOk(spineUrl),
+        variants.includes('slip') ? this.probeHeadOk(slipSpineUrl) : Promise.resolve(false),
+      ]);
+      if (hasSpine && !variants.includes('spine')) variants.push('spine');
+      if (hasSlipSpine && !variants.includes('slipspine')) variants.push('slipspine');
+
+      return {
+        source: 'bluray',
+        releaseUrl: trimmed,
+        title,
+        packagingHints,
+        images: variants.map((v) => {
+          const { hiResUrl, thumbnailUrl } = upgradeBlurayImageUrl(id, isDvd, v);
+          return {
+            url: hiResUrl,
+            thumbnailUrl,
+            suggestedLabel: BLURAY_LABEL_MAP[v] || v,
+            variant: v,
+          };
+        }),
+      };
+    }
+
+    // Amazon ASIN or product page: classify up to first 6 gallery thumbnails in parallel
+    const candidates = await this.extractCoversFromUrl(trimmed);
+    const { classifyGalleryThumbnailUrl } = await import('./packshot-analyzer.service');
+    const classifyTargets = candidates.slice(0, 6);
+    const classifications = await Promise.all(
+      classifyTargets.map((c, idx) => classifyGalleryThumbnailUrl(c.thumbnailUrl || c.url, idx))
+    );
+
+    const images: ReleaseBundleImage[] = candidates.map((c, idx) => {
+      const cls = classifications[idx];
+      if (cls) {
+        return {
+          url: c.url,
+          thumbnailUrl: c.thumbnailUrl,
+          suggestedLabel: cls.suggestedLabel,
+          variant: `gallery_${idx + 1}`,
+          detectedArchetype: cls.detectedArchetype,
+          classificationReason: cls.reason,
+        };
+      }
+      return {
+        url: c.url,
+        thumbnailUrl: c.thumbnailUrl,
+        suggestedLabel: `Gallery ${idx + 1}`,
+        variant: `gallery_${idx + 1}`,
+      };
+    });
+
+    return {
+      source: candidates[0]?.source || 'url',
+      releaseUrl: trimmed,
+      title: candidates[0]?.title || 'Release',
+      packagingHints: [],
+      images,
+    };
+  }
+
+  /**
+   * Look up a Blu-ray.com release page URL first (flat scans) for barcode or title queries.
+   */
+  async findBlurayMatchForRelease(query: string): Promise<string | null> {
+    const trimmed = query.trim();
+    if (!trimmed) return null;
+    try {
+      const results = await this.searchBluray(trimmed);
+      const hit = results.find((r) => r.productUrl && r.productUrl.includes('blu-ray.com'));
+      return hit?.productUrl || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Download a batch of selected side images in parallel, pre-warm shelf thumbnails,
+   * and return labeled CustomImage entries.
+   */
+  async downloadCoverBundle(
+    entries: Array<{ url: string; label?: string }>
+  ): Promise<Array<{ url: string; label: string; filename: string; width?: number; height?: number }>> {
+    const { getOrCreateShelfThumbnail } = await import('./thumbnail.service');
+    const results = await Promise.allSettled(
+      entries.slice(0, 12).map(async (entry) => {
+        const downloaded = await this.downloadCoverToUploads(entry.url);
+        try {
+          await getOrCreateShelfThumbnail(downloaded.filename);
+        } catch {
+          // non-fatal; thumbnail will lazily generate on first request
+        }
+        return {
+          url: downloaded.url,
+          label: (entry.label || 'Front').trim().slice(0, 80),
+          filename: downloaded.filename,
+          width: downloaded.width,
+          height: downloaded.height,
+        };
+      })
+    );
+    return results
+      .filter(
+        (
+          r
+        ): r is PromiseFulfilledResult<{
+          url: string;
+          label: string;
+          filename: string;
+          width: number | undefined;
+          height: number | undefined;
+        }> => r.status === 'fulfilled'
+      )
+      .map((r) => r.value);
   }
 
   /**

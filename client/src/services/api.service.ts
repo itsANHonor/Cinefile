@@ -42,6 +42,8 @@ import {
   LetterboxdCacheItem,
   CoverCandidate,
   CoverSearchResponse,
+  CoverAnalysisResult,
+  ExtractedCoverSide,
   HistoryCategory,
   HistoryFeedResponse,
   BarcodeQuotaStatus,
@@ -307,6 +309,102 @@ class ApiService {
     return response.data;
   }
 
+  async extractReleaseBundle(url: string): Promise<{
+    source: string;
+    releaseUrl: string;
+    title: string;
+    packagingHints: string[];
+    images: Array<{
+      url: string;
+      thumbnailUrl: string;
+      suggestedLabel: string;
+      variant: string;
+      detectedArchetype?: string;
+      classificationReason?: string;
+    }>;
+  }> {
+    const response = await this.api.post('/search/covers/release-bundle', { url });
+    return response.data;
+  }
+
+  async parsePhysicalRelease(params: {
+    title: string;
+    subtitle?: string;
+    productUrl?: string;
+    asin?: string;
+    source?: string;
+  }): Promise<{
+    parsed: {
+      cleanedQuery: string;
+      suggestedItemName: string;
+      suggestedFormats: string[];
+      suggestedEditionTags: string[];
+      mediaTypeHint: 'movie' | 'tv';
+      isLikelyBoxSet: boolean;
+      yearHint: number | null;
+    };
+    tmdbMatches: Array<{
+      id: number;
+      title: string;
+      media_type: 'movie' | 'tv';
+      release_date: string;
+      poster_url: string | null;
+      overview: string;
+      vote_average: number;
+    }>;
+    storeLink: { label: string; url: string } | null;
+    asin: string | null;
+  }> {
+    const response = await this.api.post('/search/covers/parse-release', params);
+    return response.data;
+  }
+
+  async analyzeCover(url: string): Promise<CoverAnalysisResult> {
+    const response = await this.api.post<CoverAnalysisResult>('/search/covers/analyze', { url });
+    return response.data;
+  }
+
+  async extractCoverSides(params: {
+    sourceUrl: string;
+    faces: Array<{
+      label: string;
+      corners: Array<{ x: number; y: number }>;
+      cropTopRatio?: number;
+    }>;
+    itemName?: string;
+  }): Promise<{
+    images: ExtractedCoverSide[];
+    spineColors: { dominant: string; accent: string } | null;
+  }> {
+    const response = await this.api.post('/search/covers/extract-sides', params);
+    return response.data;
+  }
+
+  async downloadCoverBundle(images: Array<{ url: string; label?: string }>): Promise<{
+    images: Array<{ url: string; label: string; filename: string; width?: number; height?: number }>;
+  }> {
+    const response = await this.api.post('/search/covers/download-bundle', { images });
+    return response.data;
+  }
+
+  async startBulkArtworkBackfill(options?: { itemIds?: number[]; delayMs?: number }): Promise<{
+    jobId: string;
+    total: number;
+  }> {
+    const response = await this.api.post('/search/covers/bulk-backfill', options || {});
+    return response.data;
+  }
+
+  async getBulkArtworkBackfillStatus(jobId: string): Promise<any> {
+    const response = await this.api.get(`/search/covers/bulk-backfill/${jobId}`);
+    return response.data;
+  }
+
+  async cancelBulkArtworkBackfill(jobId: string): Promise<{ cancelled: boolean }> {
+    const response = await this.api.post(`/search/covers/bulk-backfill/${jobId}/cancel`);
+    return response.data;
+  }
+
   // Physical Items methods
   async getPhysicalItems(filterOptions?: FilterOptions): Promise<{ items: PhysicalItem[]; matchingIds?: number[]; pagination: any }> {
     const params: any = {};
@@ -330,6 +428,15 @@ class ApiService {
       }
       if (filterOptions.versions && filterOptions.versions.length > 0) {
         params.versions = filterOptions.versions.join(',');
+      }
+      if (filterOptions.case_types && filterOptions.case_types.length > 0) {
+        params.case_types = filterOptions.case_types.join(',');
+      }
+      if (filterOptions.has_slipcover !== undefined) {
+        params.has_slipcover = String(filterOptions.has_slipcover);
+      }
+      if ((filterOptions as any).case_type_status) {
+        params.case_type_status = (filterOptions as any).case_type_status;
       }
       if (filterOptions.series && filterOptions.series.length > 0) {
         params.series = filterOptions.series.join(',');
@@ -368,6 +475,21 @@ class ApiService {
 
   async deletePhysicalItem(id: number): Promise<void> {
     await this.api.delete(`/physical-items/${id}`);
+  }
+
+  async bulkConfirmCaseTypes(
+    items: Array<{
+      id: number;
+      case_type: import('../lib/casePresets').CaseType;
+      has_slipcover: boolean;
+      strip_redundant_tags?: boolean;
+    }>
+  ): Promise<{ updatedCount: number; updatedIds: number[] }> {
+    const response = await this.api.post<{ updatedCount: number; updatedIds: number[] }>(
+      '/physical-items/bulk-confirm-case-types',
+      { items }
+    );
+    return response.data;
   }
 
   async addMediaLink(physicalItemId: number, media: any): Promise<PhysicalItem> {
@@ -514,6 +636,8 @@ class ApiService {
     decades?: string[];
     editions?: string[];
     versions?: string[];
+    case_types?: string[];
+    has_slipcover?: boolean;
     series?: number[];
     director?: string;
     actor?: string;
@@ -543,6 +667,12 @@ class ApiService {
       }
       if (filters.versions && filters.versions.length > 0) {
         params.versions = filters.versions.join(',');
+      }
+      if (filters.case_types && filters.case_types.length > 0) {
+        params.case_types = filters.case_types.join(',');
+      }
+      if (filters.has_slipcover !== undefined) {
+        params.has_slipcover = String(filters.has_slipcover);
       }
       if (filters.series && filters.series.length > 0) {
         params.series = filters.series.join(',');
@@ -617,6 +747,16 @@ class ApiService {
 
   async getLibrary(): Promise<PhysicalLibrary> {
     const response = await this.api.get<PhysicalLibrary>('/library');
+    return response.data;
+  }
+
+  async getLibrarySummary(): Promise<any> {
+    const response = await this.api.get('/library/summary');
+    return response.data;
+  }
+
+  async getLibraryGroupItems(groupId: number): Promise<{ group_id: number; shelves: Record<number, any[]> }> {
+    const response = await this.api.get(`/library/groups/${groupId}`);
     return response.data;
   }
 
